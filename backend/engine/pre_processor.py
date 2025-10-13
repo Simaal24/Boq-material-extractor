@@ -354,14 +354,14 @@ class AdvancedBOQExtractor:
         
         # 3. Find Quantity Column (MANDATORY) - Enhanced patterns with priority
         qty_patterns_priority = [
-            # HIGHEST PRIORITY - exact matches first
-            ['quantity'],
+            # HIGHEST PRIORITY - exact matches first (including multi-row merged patterns)
+            ['quantity', 'as per work order qty', 'work order qty'],
             # High priority - most specific quantity patterns
             ['cumulative quantity', 'overall quantity', 'total quantity', 'net quantity', 'gross quantity', 'variation in quantity', 'variation in qty'],
             # Medium priority - common quantity patterns
-            ['cumulative', 'overall qty', 'total qty', 'cum qty', 'cumulative qty', 'variation qty', 'var qty', 'variance qty'],
+            ['cumulative', 'overall qty', 'total qty', 'cum qty', 'cumulative qty', 'variation qty', 'var qty', 'variance qty', 'as per work order'],
             # Lower priority - abbreviated patterns (removed problematic 'nos' that could match 'nos.' in 'item nos.')
-            ['qty', 'qnty', 'quant', 'volume', 'count', 'overall', 'cum', 'qtty', 'amount', 'variation', 'var']
+            ['qty', 'qnty', 'quant', 'volume', 'count', 'overall', 'cum', 'qtty', 'amount', 'variation', 'var', 'work order']
         ]
         qty_col = None
         
@@ -467,11 +467,11 @@ class AdvancedBOQExtractor:
         ]
         
         qty_patterns_priority = [
-            ['quantity'],
+            ['quantity', 'as per work order qty', 'work order qty'],
             ['cumulative quantity', 'overall quantity', 'total quantity', 'net quantity', 'gross quantity', 'variation in quantity', 'variation in qty'],
-            ['cumulative', 'overall qty', 'total qty', 'cum qty', 'cumulative qty', 'variation qty', 'var qty', 'variance qty'],
+            ['cumulative', 'overall qty', 'total qty', 'cum qty', 'cumulative qty', 'variation qty', 'var qty', 'variance qty', 'as per work order'],
             # Removed problematic 'no', 'no.', 'nos', 'nos.' that match "Item No." - replaced with safer patterns
-            ['qty', 'qnty', 'quant', 'volume', 'count', 'overall', 'cum', 'qtty', 'amount', 'variation', 'var', 'total']
+            ['qty', 'qnty', 'quant', 'volume', 'count', 'overall', 'cum', 'qtty', 'amount', 'variation', 'var', 'total', 'work order']
         ]
         
         # Find description column
@@ -636,36 +636,124 @@ class AdvancedBOQExtractor:
         # Higher threshold for data row detection
         return (data_indicators / total_non_empty) > 0.6 if total_non_empty > 0 else False
     
+    def detect_multi_row_headers(self, df: pd.DataFrame, start_row: int, max_rows: int = 3) -> Tuple[List[str], int]:
+        """
+        Detect and consolidate multi-row headers (e.g., merged cells spanning multiple rows)
+
+        Args:
+            df: DataFrame to search
+            start_row: Starting row index to check
+            max_rows: Maximum number of rows to check for multi-row headers
+
+        Returns:
+            Tuple of (consolidated_headers, number_of_header_rows)
+        """
+        if start_row >= len(df):
+            return [], 0
+
+        # Check if this looks like a multi-row header by examining the pattern
+        header_rows = []
+        end_row = min(start_row + max_rows, len(df))
+
+        for idx in range(start_row, end_row):
+            row_data = df.iloc[idx].astype(str).fillna('')
+            non_empty = [cell for cell in row_data if cell and str(cell).strip() and str(cell).strip() != 'nan']
+
+            if len(non_empty) < 2:  # Not enough content
+                break
+
+            header_rows.append(row_data)
+
+            # Stop if we hit a data row (contains numbers or long descriptions)
+            if self.is_likely_data_row(non_empty):
+                break
+
+        if not header_rows:
+            return [], 0
+
+        # Consolidate multiple header rows into single header names
+        consolidated_headers = []
+        num_cols = len(header_rows[0])
+
+        for col_idx in range(num_cols):
+            # Collect values from all header rows for this column
+            col_values = []
+            for row in header_rows:
+                if col_idx < len(row):
+                    val = str(row.iloc[col_idx]).strip()
+                    if val and val != 'nan':
+                        col_values.append(val)
+
+            # Consolidate the column header
+            if col_values:
+                # Remove duplicates while preserving order
+                unique_values = []
+                seen = set()
+                for v in col_values:
+                    v_lower = v.lower()
+                    if v_lower not in seen:
+                        unique_values.append(v)
+                        seen.add(v_lower)
+
+                # Join with space
+                consolidated_header = ' '.join(unique_values)
+                consolidated_headers.append(consolidated_header)
+            else:
+                consolidated_headers.append('')
+
+        logger.info(f"🔗 MULTI-ROW HEADER DETECTED at row {start_row+1}: {len(header_rows)} rows consolidated")
+        logger.info(f"   Original rows: {[list(row)[:4] for row in header_rows]}")
+        logger.info(f"   Consolidated: {consolidated_headers[:6]}...")
+
+        return consolidated_headers, len(header_rows)
+
     def find_all_potential_headers(self, df: pd.DataFrame, sheet_name: str) -> List[Tuple[int, List[str], float]]:
-        """Better header detection with realistic confidence scores"""
+        """Better header detection with multi-row header support and realistic confidence scores"""
         potential_headers = []
-        
+
         # Search through first 25 rows for headers (minimal logging)
         search_range = min(25, len(df))
         
-        for idx in range(search_range):
+        idx = 0
+        while idx < search_range:
             row_data = df.iloc[idx].astype(str).fillna('')
-            
+
             if row_data.str.strip().eq('').all():  # Skip completely empty rows
+                idx += 1
                 continue
-            
+
             # Get non-empty values for analysis
             non_empty_values = [cell for cell in row_data if cell and str(cell).strip() and str(cell).strip() != 'nan']
-            
+
             if len(non_empty_values) < 2:  # Headers should have at least 2 columns
+                idx += 1
                 continue
-            
+
             # Better filter for data rows
             if self.is_likely_data_row(non_empty_values):
+                idx += 1
                 continue
-            
+
+            # Try multi-row header detection first
+            consolidated_headers, num_header_rows = self.detect_multi_row_headers(df, idx, max_rows=3)
+
+            if num_header_rows > 1:
+                # Use consolidated headers from multiple rows
+                headers_to_analyze = consolidated_headers
+                rows_consumed = num_header_rows
+                logger.info(f"🔗 Using {num_header_rows}-row consolidated header at row {idx+1}")
+            else:
+                # Single row header
+                headers_to_analyze = [str(cell).strip() for cell in row_data]
+                rows_consumed = 1
+
             # Better pattern matching
             score = 0
             matched_patterns = []
             logger.debug(f"🔍 Row {idx+1}: HEADER CANDIDATE - analyzing {len(non_empty_values)} cells for BOQ patterns")
-            
+
             # Check each cell against BOQ patterns
-            for cell_value in row_data:
+            for cell_value in headers_to_analyze:
                 cell_str = str(cell_value).strip()
                 if cell_str and cell_str != 'nan':
                     for pattern_name, patterns in self.boq_patterns.items():
@@ -675,14 +763,14 @@ class AdvancedBOQExtractor:
                                 matched_patterns.append(pattern_name)
                                 logger.debug(f"🔍 Row {idx+1}: Found '{pattern_name}' pattern in '{cell_str[:20]}'")
                                 break
-            
+
             # More realistic confidence calculation
             non_empty_cells = len(non_empty_values)
-            
+
             if non_empty_cells > 0 and score > 0:
                 # Base confidence - never exceeds 0.8 without AI
                 confidence = min(score / non_empty_cells, 0.8)
-                
+
                 # More conservative boosts
                 unique_patterns = len(set(matched_patterns))
                 if unique_patterns >= 4:
@@ -691,32 +779,34 @@ class AdvancedBOQExtractor:
                     confidence *= 1.1
                 elif unique_patterns >= 2:
                     confidence *= 1.05
-                
+
                 # Boost for critical BOQ patterns
                 critical_patterns = ['sl_no', 'description', 'unit', 'quantity', 'rate', 'amount']
                 if any(pattern in matched_patterns for pattern in critical_patterns):
                     confidence *= 1.1
-                
+
                 # Cap at 0.9 (never 1.0 without AI validation)
                 confidence = min(confidence, 0.9)
-                
+
                 # Special boost for headers with key BOQ indicators
                 key_boq_indicators = ['sl_no', 'description', 'quantity', 'unit', 'rate', 'amount']
                 key_matches = sum(1 for pattern in matched_patterns if pattern in key_boq_indicators)
-                
+
                 if key_matches >= 3:  # Has at least 3 key BOQ columns
                     confidence *= 1.5  # Significant boost
                     logger.info(f"🎯 STRONG BOQ HEADER detected with {key_matches} key indicators")
-                
+
                 # Lower threshold for acceptance
                 if confidence > 0.20:  # Even lower threshold
-                    headers = [str(cell).strip() for cell in row_data]
-                    potential_headers.append((idx, headers, confidence))
+                    potential_headers.append((idx, headers_to_analyze, confidence))
                     logger.info(f"✅ HEADER CANDIDATE at row {idx+1}: confidence={confidence:.3f}, patterns={list(set(matched_patterns))}")
-                    logger.info(f"   📋 Headers preview: {headers[:6]}...")
+                    logger.info(f"   📋 Headers preview: {headers_to_analyze[:6]}...")
                     logger.info(f"   🔑 Key BOQ indicators: {key_matches}/6")
                 else:
                     logger.debug(f"🔍 Row {idx+1}: Low confidence ({confidence:.3f}) - not adding as header candidate")
+
+            # Move to next potential header (skip the rows we consumed)
+            idx += rows_consumed
         
         # Smart deduplication: only one high-confidence header per region
         potential_headers = self.smart_deduplicate_headers(potential_headers)

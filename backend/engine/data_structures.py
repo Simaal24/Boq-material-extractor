@@ -55,7 +55,7 @@ class ExtractedLineItem:
     original_row_index: int
     original_description: str
     original_unit: str
-    original_quantity: str  # NEW: Preserve original quantity from BOQ
+    original_quantity: str  
     chunk_id: int
     final_category: str
     final_material: str

@@ -9,6 +9,7 @@ then provides functions for final summarization.
 import pandas as pd
 import asyncio
 import logging
+import time
 from typing import List, Dict
 from io import BytesIO
 
@@ -20,6 +21,27 @@ from .summarizer import generate_summary_dataframe
 from .data_structures import ExtractedLineItem, VerifiedHeader
 
 logger = logging.getLogger(__name__)
+
+def _format_inheritance_status(row):
+    """Format inheritance status for Excel verification sheet"""
+    try:
+        # Check if material change was detected
+        material_change = row.get('material_change_detected', False)
+        decision_reason = row.get('context_decision_reason', '')
+        context_applied = row.get('context_applied', False)
+
+        if material_change:
+            return "MATERIAL_CHANGED"
+        elif context_applied and 'INHERITED' in decision_reason:
+            return "INHERITED"
+        elif 'OVERRIDE' in decision_reason:
+            return "OVERRIDE"
+        elif context_applied:
+            return "INHERITED"
+        else:
+            return "NO_INHERITANCE"
+    except:
+        return "UNKNOWN"
 
 async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], api_key: str, cached_analysis=None) -> Dict:
     """
@@ -34,17 +56,22 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
     Returns:
         Dictionary with results for each sheet
     """
+    # Start overall timing
+    overall_start_time = time.time()
     logger.info(f"🚀 ORCHESTRATOR: Starting 3-stage extraction for {len(selected_sheets)} sheets from {file_path}")
-    
+
     # Import preprocessor for column identification
     from .pre_processor import AdvancedBOQExtractor
-    
+
     # Initialize all processing stages
     stage1 = Stage1EnhancedHeaderDetector()
     stage2 = Stage2EnhancedHeaderVerifier()  # Uses centralized Gemini client
     stage3 = Stage3EnhancedContextInheritance()  # Uses centralized Gemini client
-    
+
     all_results = {}
+    sheet_timings = {}
+    total_rows_processed = 0
+    total_chunks_processed = 0
 
     try:
         xls = pd.ExcelFile(file_path)
@@ -53,7 +80,22 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
         preprocessor = AdvancedBOQExtractor(gemini_api_key=api_key)
         
         for sheet_name in selected_sheets:
+            # Start timing for this sheet
+            sheet_start_time = time.time()
             logger.info(f"🔄 ORCHESTRATOR: Processing sheet: {sheet_name}")
+
+            # Initialize timing metrics for this sheet
+            sheet_timing = {
+                'sheet_name': sheet_name,
+                'start_time': sheet_start_time,
+                'stage1_time': 0,
+                'stage2_time': 0,
+                'stage3_time': 0,
+                'total_rows': 0,
+                'total_chunks': 0,
+                'rows_per_second': 0,
+                'chunks_per_second': 0
+            }
             
             if sheet_name not in xls.sheet_names:
                 logger.warning(f"❌ Sheet {sheet_name} not found in file")
@@ -129,11 +171,17 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
             logger.warning(f"   🔢 Quantity: '{quantity_col}'")
 
             # STAGE 1: Rule-based header detection and chunking
+            stage1_start = time.time()
             logger.warning(f"🚀 STAGE 1: Starting rule-based header detection for '{sheet_name}'")
             logger.warning(f"📊 STAGE 1: Processing {len(df)} rows using identified columns")
-            
+
             logger.warning(f"📊 STAGE 1: Creating chunks and detecting headers...")
             chunks, header_registry = stage1.create_sequential_chunks_enhanced(df, desc_col, unit_col, quantity_col)
+
+            stage1_end = time.time()
+            sheet_timing['stage1_time'] = stage1_end - stage1_start
+            sheet_timing['total_rows'] = len(df)
+            sheet_timing['total_chunks'] = len(chunks) if chunks else 0
             
             if not chunks:
                 logger.warning(f"❌ STAGE 1: No chunks created for {sheet_name}")
@@ -180,7 +228,11 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                 except Exception as e:
                     logger.error(f"❌ Error processing header {i}: {e}, header type: {type(header)}, content: {header}")
             
+            # STAGE 2: AI header verification
+            stage2_start = time.time()
             verified_headers = await stage2.verify_headers(header_list)
+            stage2_end = time.time()
+            sheet_timing['stage2_time'] = stage2_end - stage2_start
             
             if not verified_headers:
                 logger.warning(f"❌ STAGE 2: No verified headers for '{sheet_name}' - all headers rejected by AI")
@@ -234,8 +286,79 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
             processed_chunks = 0
             total_items = 0
             
+            # Track parent headers for context inheritance across chunks
+            parent_header_map = {}
+            current_parent_header = None
+            current_parent_chunk_id = None
+
+            # First pass: identify parent headers
+            for chunk in chunks:
+                if chunk.items:
+                    # Check if this chunk has a header in the header registry
+                    is_header_chunk = any(header_info['chunk_id'] == chunk.chunk_id for header_info in header_registry.values())
+                    verified_header = verified_header_map.get(chunk.chunk_id)
+
+                    if is_header_chunk and verified_header:
+                        # This chunk has its own header - it becomes a parent
+                        current_parent_header = verified_header
+                        current_parent_chunk_id = chunk.chunk_id
+                        logger.info(f"🔍 PARENT HEADER identified at chunk {chunk.chunk_id}: {current_parent_header.verified_category} | {current_parent_header.verified_material}")
+
+                    # Map this chunk to its parent header (either itself or previous parent)
+                    if current_parent_chunk_id is not None:
+                        parent_header_map[chunk.chunk_id] = current_parent_chunk_id
+                        logger.info(f"🔗 Chunk {chunk.chunk_id} mapped to parent header in chunk {current_parent_chunk_id}")
+                    else:
+                        # No parent header found yet, this chunk becomes its own parent
+                        parent_header_map[chunk.chunk_id] = chunk.chunk_id
+                        logger.info(f"⚠️ No parent header found for chunk {chunk.chunk_id}, using self as parent")
+
+            # Second pass: assign proper headers with inheritance
             for i, chunk in enumerate(chunks, 1):
-                header_context = verified_header_map.get(chunk.chunk_id)
+                # Get this chunk's verified header if it exists
+                chunk_verified_header = verified_header_map.get(chunk.chunk_id)
+
+                # If this chunk doesn't have its own header, inherit from parent
+                if not chunk_verified_header:
+                    parent_chunk_id = parent_header_map.get(chunk.chunk_id)
+                    parent_header = verified_header_map.get(parent_chunk_id) if parent_chunk_id else None
+
+                    if parent_header and parent_chunk_id != chunk.chunk_id:  # Ensure we're not self-referencing
+                        # Inherit from parent header
+                        header_context = type('VerifiedHeader', (), {
+                            'chunk_id': chunk.chunk_id,
+                            'original_row_index': parent_header.original_row_index,
+                            'header_text': parent_header.header_text,
+                            'verified_category': parent_header.verified_category,
+                            'verified_material': parent_header.verified_material,
+                            'verification_status': 'INHERITED',
+                            'correction_reason': f'Inherited from parent header (chunk {parent_chunk_id})',
+                            'confidence': parent_header.confidence,
+                            'primary_activity': parent_header.primary_activity,
+                            'material_grade': parent_header.material_grade,
+                            'ambiguity_resolved': parent_header.ambiguity_resolved,
+                            'header_specifications': parent_header.header_specifications
+                        })()
+                        logger.info(f"🔄 CONTEXT INHERITANCE: Chunk {chunk.chunk_id} inherits from parent chunk {parent_chunk_id} - {parent_header.verified_category} | {parent_header.verified_material}")
+                    else:
+                        # Create fallback header
+                        header_context = type('FallbackHeader', (), {
+                            'chunk_id': chunk.chunk_id,
+                            'header_text': 'General Building Work',
+                            'verified_category': 'OTHERS',
+                            'verified_material': 'Mixed Materials',
+                            'verification_status': 'FALLBACK',
+                            'confidence': 0.5,
+                            'primary_activity': 'General Work',
+                            'material_grade': None,
+                            'ambiguity_resolved': None,
+                            'header_specifications': {}
+                        })()
+                        logger.warning(f"⚠️ FALLBACK HEADER for chunk {chunk.chunk_id}: OTHERS | Mixed Materials")
+                else:
+                    # Use this chunk's own verified header
+                    header_context = chunk_verified_header
+
                 if header_context:
                     chunk_items_count = len(chunk.items)
                     total_items += chunk_items_count
@@ -255,8 +378,7 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                         chunk_items=chunk.items
                     ))
                     processed_chunks += 1
-                else:
-                    logger.warning(f"⚠️ STAGE 3: Chunk {i}/{len(chunks)} - ID: {chunk.chunk_id} - NO HEADER CONTEXT, skipping")
+                    total_items += len(chunk.items)
             
             if not tasks:
                 logger.warning(f"❌ STAGE 3: No tasks created for '{sheet_name}' - no chunks with valid header context")
@@ -266,8 +388,11 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
             logger.info(f"🚀 STAGE 3: Executing {len(tasks)} parallel AI tasks for {processed_chunks} chunks ({total_items} total items)")
             
             # Execute all Stage 3 tasks in parallel
+            stage3_start = time.time()
             logger.info(f"🧠 STAGE 3: Starting parallel AI processing...")
             line_item_results_list = await asyncio.gather(*tasks, return_exceptions=True)
+            stage3_end = time.time()
+            sheet_timing['stage3_time'] = stage3_end - stage3_start
             
             # Flatten results and handle exceptions
             processed_items = []
@@ -317,6 +442,18 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                     logger.error(f"❌ Error converting item to JSON: {e}")
                     continue
 
+            # Complete sheet timing
+            sheet_end_time = time.time()
+            total_sheet_time = sheet_end_time - sheet_start_time
+
+            # Calculate performance metrics
+            sheet_timing['rows_per_second'] = sheet_timing['total_rows'] / total_sheet_time if total_sheet_time > 0 else 0
+            sheet_timing['chunks_per_second'] = sheet_timing['total_chunks'] / total_sheet_time if total_sheet_time > 0 else 0
+            sheet_timing['total_time'] = total_sheet_time
+
+            # Store timing info
+            sheet_timings[sheet_name] = sheet_timing
+
             all_results[sheet_name] = {
                 "data": sheet_data_for_json,
                 "stats": {
@@ -330,10 +467,17 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                     "quantity_column": quantity_col,
                     "stage3_success_rate": f"{successful_tasks}/{len(tasks)}",
                     "column_mappings": column_mappings
-                }
+                },
+                "timing": sheet_timing
             }
-            
-            logger.info(f"🎉 SUCCESS: Sheet {sheet_name} completed - {len(processed_items)} items extracted through 3-stage pipeline")
+
+            # Update totals
+            total_rows_processed += sheet_timing['total_rows']
+            total_chunks_processed += sheet_timing['total_chunks']
+
+            logger.info(f"🎉 SUCCESS: Sheet {sheet_name} completed - {len(processed_items)} items extracted")
+            logger.info(f"⏱️ TIMING: {sheet_name} - {total_sheet_time:.2f}s total ({sheet_timing['rows_per_second']:.1f} rows/s, {sheet_timing['chunks_per_second']:.1f} chunks/s)")
+            logger.info(f"📊 BREAKDOWN: Stage1={sheet_timing['stage1_time']:.2f}s, Stage2={sheet_timing['stage2_time']:.2f}s, Stage3={sheet_timing['stage3_time']:.2f}s")
 
     except Exception as e:
         logger.error(f"❌ ORCHESTRATOR ERROR: {e}")
@@ -341,7 +485,29 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
         logger.error(f"Full traceback: {traceback.format_exc()}")
         return {"error": str(e)}
 
+    # Calculate overall timing and performance metrics
+    overall_end_time = time.time()
+    total_processing_time = overall_end_time - overall_start_time
+
+    overall_performance = {
+        'total_processing_time': total_processing_time,
+        'total_sheets_processed': len(sheet_timings),
+        'total_rows_processed': total_rows_processed,
+        'total_chunks_processed': total_chunks_processed,
+        'overall_rows_per_second': total_rows_processed / total_processing_time if total_processing_time > 0 else 0,
+        'overall_chunks_per_second': total_chunks_processed / total_processing_time if total_processing_time > 0 else 0,
+        'average_time_per_sheet': total_processing_time / len(sheet_timings) if sheet_timings else 0,
+        'sheet_timings': sheet_timings
+    }
+
     logger.info(f"🎉 ORCHESTRATOR COMPLETE: Processed {len(all_results)} sheets successfully")
+    logger.info(f"⏱️ OVERALL TIMING: {total_processing_time:.2f}s total")
+    logger.info(f"📊 PERFORMANCE: {overall_performance['overall_rows_per_second']:.1f} rows/s, {overall_performance['overall_chunks_per_second']:.1f} chunks/s")
+    logger.info(f"📈 THROUGHPUT: {total_rows_processed} rows, {total_chunks_processed} chunks across {len(sheet_timings)} sheets")
+
+    # Add performance metrics to the return
+    all_results['_performance_metrics'] = overall_performance
+
     return all_results
 
 
@@ -360,26 +526,43 @@ def generate_summary_file(corrected_data: List[Dict]) -> BytesIO:
     try:
         # Convert list of dictionaries to DataFrame
         data_df = pd.DataFrame(corrected_data)
-        
+
         if data_df.empty:
             logger.warning("⚠️ No data provided for summary generation")
             # Create empty summary file
             data_df = pd.DataFrame({"Message": ["No data provided for summary"]})
-        
+
         logger.info(f"📊 Generating summary for {len(data_df)} rows")
-        
+
         # Generate material summary using our summarizer
         summary_df = generate_summary_dataframe(data_df)
-        
+
+        # Create verification sheet with chunk and inheritance info
+        verification_df = data_df.copy()
+        if len(corrected_data) > 0 and "Message" not in data_df.columns:
+            # Add chunk header column
+            verification_df['Chunk_Header'] = verification_df.get('chunk_id', 'Unknown').apply(lambda x: f"Chunk {x}")
+
+            # Add inheritance status column
+            verification_df['Inheritance_Status'] = verification_df.apply(
+                lambda row: _format_inheritance_status(row), axis=1
+            )
+
+            # Reorder columns to put new ones near the beginning
+            cols = verification_df.columns.tolist()
+            new_cols = ['Chunk_Header', 'Inheritance_Status']
+            other_cols = [col for col in cols if col not in new_cols]
+            verification_df = verification_df[new_cols + other_cols]
+
         # Create an in-memory Excel file to send back to the user
         output = BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
             # Write the material summary
             summary_df.to_excel(writer, sheet_name='Material_Summary', index=False)
-            
-            # Also include the original corrected data for reference
+
+            # Write the verification data with chunk and inheritance info
             if len(corrected_data) > 0 and "Message" not in data_df.columns:
-                data_df.to_excel(writer, sheet_name='Corrected_Data', index=False)
+                verification_df.to_excel(writer, sheet_name='Verification_Data', index=False)
         
         output.seek(0)
         

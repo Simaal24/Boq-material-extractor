@@ -50,12 +50,13 @@ class RateLimiter:
             # Record this request
             self.request_times.append(now)
             
-            # Add smaller buffer between requests for high quotas
-            if len(self.request_times) > 1:
+            # Add minimal buffer between requests for 900/min (much more aggressive)
+            if len(self.request_times) > 1 and self.max_requests < 100:
+                # Only add buffer for low-quota scenarios
                 time_since_last = now - self.request_times[-2]
-                if time_since_last < 2:
-                    buffer_wait = 2 - time_since_last
-                    logger.info(f"🚦 BUFFER: Adding {buffer_wait:.1f}s buffer")
+                if time_since_last < 0.5:
+                    buffer_wait = 0.5 - time_since_last
+                    logger.debug(f"🚦 BUFFER: Adding {buffer_wait:.1f}s buffer")
                     await asyncio.sleep(buffer_wait)
 
 class GeminiClient:
@@ -86,7 +87,7 @@ class GeminiClient:
             'gemini-2.5-flash',
             generation_config=genai.GenerationConfig(
                 temperature=0.1,  # Low temperature for consistent results
-                max_output_tokens=16384,  # Increased for longer responses
+                max_output_tokens=8192,
                 response_mime_type="application/json"  # Force JSON responses
             ),
             safety_settings=safety_settings
@@ -110,7 +111,7 @@ class GeminiClient:
         Returns:
             Parsed JSON response from Gemini, or None if failed
         """
-        base_delay = 0.5  # Faster retries
+        base_delay = 1.0
         
         for attempt in range(max_retries + 1):
             try:

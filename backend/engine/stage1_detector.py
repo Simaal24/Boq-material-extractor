@@ -537,9 +537,10 @@ class Stage1EnhancedHeaderDetector:
             
             # Store (row_idx, description, unit, quantity) quadruplets
             current_chunk_items.append((idx, description, unit, quantity))
-            
-            # Smart chunking WITH context preservation
-            if len(current_chunk_items) >= 20:
+
+            # Smart chunking for very large sections to avoid MAX_TOKENS
+            # Only split if we have many items under the same header
+            if len(current_chunk_items) >= 40:  # Increased limit but still manageable
                 chunks.append(ProcessingChunk(
                     chunk_id=chunk_id,
                     header_info=current_context.copy(),

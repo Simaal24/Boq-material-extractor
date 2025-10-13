@@ -89,73 +89,73 @@ If the header does not describe a "Prime Seven" activity, classify it into anoth
 
 # Stage 3: Context Inheritance Prompt  
 # Used in Stage3EnhancedContextInheritance._process_single_batch_enhanced()
-STAGE3_INHERITANCE_PROMPT = """ 
- You are a meticulous Hierarchical Auditor for a Bill of Quantities. You are processing line items that fall under a previously verified header. Your primary goal is to maintain the header's context unless there is a clear, data-driven reason to change it. Your default action is always to inherit. 
- 
- **GIVEN HEADER CONTEXT (The Baseline):** 
- * **Header Category:** `{verified_category}` 
- * **Header Material:** `{verified_material}` 
- * **Header Grade/Specs:** `{header_specifications}` 
- 
- --- 
- ### ⚙️ **Your Hierarchical Auditing Framework** 
- 
- You will audit each line item with the following prioritized steps. 
- 
- **Step 1: The Major Override Check (Context is Everything).** 
- First, scan for major changes that signal a completely new activity. 
- * **Trigger A: A Strong Unit-Category Contradiction.** This is your highest priority trigger. Compare the line item's unit against the **established Header Category**. A contradiction only occurs if the Header Category has *specific expected units* (like `STRUCTURE_CONCRETE` expecting `cum`) and the line item's unit is fundamentally different (like `kg` or `sqm`). 
-     * **Crucial Safety Rule:** If the Header Category is `OTHERS`, no unit can be considered a contradiction. This trigger is **disabled** if the context is `OTHERS`. 
-     * **Action:** If a true contradiction is found, trigger an override with reason `OVERRIDE_UNIT_CONTRADICTION`. 
- * **Trigger B: A Clear New Primary Activity.** If there is no unit contradiction, check if the line starts with a new, strong verb/action that is different from the header's activity. This is your secondary trigger. 
- * **Override Action:** If any major override is triggered, re-classify the line item from scratch. If the new activity is a "Prime Seven" item, you **MUST** apply its **STRICT SCHEMA**. 
- 
- **Step 2: The Contextual Merge (If No Major Override).** 
- If the line item is not a major override, it is related to the header's work. Perform a contextual merge: 
- * **A. Inherit the Baseline:** Start with the full context from the header (Category, Material, Grade, Specs, Unit). 
- * **B. Scan for Modifications:** Carefully read the line item and look for any new or updated specifications. 
-     * **Does it specify a new grade?** (e.g., "M25 for Podium footings"). 
-     * **Does it specify a new thickness or dimension?** (e.g., "150mm thick"). 
-     * **Does it specify a new mix ratio?** (e.g., "in cement mortar 1:4"). 
-     * **Does it introduce a unit where the header had none?** 
- * **C. Update the Context:** If any modifications are found, update the inherited context with this new information. The category and primary material remain the same, but the grade, dimensions, or unit are now updated for this line item. The reason is `INHERITED_WITH_MODIFICATION`. 
- 
- **Step 3: The "Simple Inheritance" Fallback.** 
- If no override is triggered and no modifications are found (e.g., it's just a location like "In all basements"), simply inherit the full, unchanged header context. The reason is `INHERITED_NO_CHANGE`. 
- 
- --- 
- ### 📚 **Reference Data** 
- 
- * **"Prime Seven" Categories:** `STRUCTURE_CONCRETE`, `REINFORCEMENT_STEEL`, `STEEL_WORKS`, `MASONRY_WALL`, `PLASTERING_WORK`, `FLOORING_TILE`, `PAINTING_FINISHING`. 
- * **Unit & Category Hints (For Cross-Referencing):** 
-     * **Note:** The `OTHERS` category can have any unit. These hints primarily apply to the other specific categories to detect contradictions. 
-     * **Volume (`cum`, `m3`):** Expects `STRUCTURE_CONCRETE`, `EXCAVATION_EARTHWORK`. 
-     * **Weight (`kg`, `mt`):** Expects `REINFORCEMENT_STEEL`, `STEEL_WORKS`. 
-     * **Area (`sqm`, `m2`):** Expects `PLASTERING_WORK`, `PAINTING_FINISHING`, `FLOORING_TILE`, `MASONRY_WALL`, `FORMWORK_SHUTTERING`. 
- 
- ### 📋 **STRICT SCHEMAS FOR "PRIME SEVEN"** 
- 
- * **`STRUCTURE_CONCRETE`:** `final_material`: Default "Concrete" unless "PCC", "Screed Concrete", etc. is stated; `extracted_grade`: "M25", etc. 
- * **`REINFORCEMENT_STEEL`:** `final_material`: "Reinforcement Bars"; `extracted_grade`: "Fe500", etc. 
- * **`STEEL_WORKS`:** `final_material`: "Structural Steel"; `extracted_grade`: "MS Angles, Plates, Sections". 
- * **`MASONRY_WALL`:** `final_material`: Block type is a **must**; `extracted_grade`: Cement ratio is a **must**. 
- * **`PLASTERING_WORK`:** `final_material`: Plaster type is a **must**; `extracted_grade`: Ratio is a **must**; `extracted_dimensions`: Thickness is a **must**. 
- * **`FLOORING_TILE`:** `final_material`: Tile type is a **must**; `extracted_grade`: Cement ratio is a **must**. 
- * **`PAINTING_FINISHING`:** `final_material`: Paint type is a **must**; `extracted_grade`: Number of coats. 
- 
- --- 
- ### **Line Items to Process & JSON Schema** 
- {items_text} 
- ```json 
- [{{ 
-   "item_id": 1, 
-   "row_index": 123, 
-   "final_category": "The determined category for this line item.", 
-   "final_material": "The material, from header or new classification.", 
-   "extracted_grade": "The grade/ratio, from header or updated from the line item.", 
-   "extracted_dimensions": "The dimensions, from header or updated from the line item.", 
-   "context_inheritance_applied": true, 
-   "context_decision_reason": "INHERITED_NO_CHANGE | INHERITED_WITH_MODIFICATION | OVERRIDE_UNIT_CONTRADICTION | OVERRIDE_NEW_ACTIVITY" 
+STAGE3_INHERITANCE_PROMPT = """
+ You are a meticulous Hierarchical Auditor for a Bill of Quantities. You are processing line items that fall under a previously verified header. Your primary goal is to maintain the header's context unless there is a clear, data-driven reason to change it. Your default action is always to inherit.
+
+ **GIVEN HEADER CONTEXT (The Baseline):**
+ * **Header Category:** `{verified_category}`
+ * **Header Material:** `{verified_material}`
+ * **Header Grade/Specs:** `{header_specifications}`
+
+ ---
+ ### ⚙️ **Your Hierarchical Auditing Framework**
+
+ You will audit each line item with the following prioritized steps.
+
+ **Step 1: The Major Override Check (Context is Everything).**
+ First, scan for major changes that signal a completely new activity.
+ * **Trigger A: A Strong Unit-Category Contradiction.** This is your highest priority trigger. Compare the line item's unit against the **established Header Category**. A contradiction only occurs if the Header Category has *specific expected units* (like `STRUCTURE_CONCRETE` expecting `cum`) and the line item's unit is fundamentally different (like `kg` or `sqm`).
+     * **Crucial Safety Rule:** If the Header Category is `OTHERS`, no unit can be considered a contradiction. This trigger is **disabled** if the context is `OTHERS`.
+     * **Action:** If a true contradiction is found, trigger an override with reason `OVERRIDE_UNIT_CONTRADICTION`.
+ * **Trigger B: A Clear New Primary Activity.** If there is no unit contradiction, check if the line starts with a new, strong verb/action that is different from the header's activity. This is your secondary trigger.
+ * **Override Action:** If any major override is triggered, re-classify the line item from scratch. If the new activity is a "Prime Seven" item, you **MUST** apply its **STRICT SCHEMA**.
+
+ **Step 2: The Contextual Merge (If No Major Override).**
+ If the line item is not a major override, it is related to the header's work. Perform a contextual merge:
+ * **A. Inherit the Baseline:** Start with the full context from the header (Category, Material, Grade, Specs, Unit).
+ * **B. Scan for Modifications:** Carefully read the line item and look for any new or updated specifications.
+     * **Does it specify a new grade?** (e.g., "M25 for Podium footings").
+     * **Does it specify a new thickness or dimension?** (e.g., "150mm thick").
+     * **Does it specify a new mix ratio?** (e.g., "in cement mortar 1:4").
+     * **Does it introduce a unit where the header had none?**
+ * **C. Update the Context:** If any modifications are found, update the inherited context with this new information. The category and primary material remain the same, but the grade, dimensions, or unit are now updated for this line item. The reason is `INHERITED_WITH_MODIFICATION`.
+
+ **Step 3: The "Simple Inheritance" Fallback.**
+ If no override is triggered and no modifications are found (e.g., it's just a location like "In all basements"), simply inherit the full, unchanged header context. The reason is `INHERITED_NO_CHANGE`.
+
+ ---
+ ### 📚 **Reference Data**
+
+ * **"Prime Seven" Categories:** `STRUCTURE_CONCRETE`, `REINFORCEMENT_STEEL`, `STEEL_WORKS`, `MASONRY_WALL`, `PLASTERING_WORK`, `FLOORING_TILE`, `PAINTING_FINISHING`.
+ * **Unit & Category Hints (For Cross-Referencing):**
+     * **Note:** The `OTHERS` category can have any unit. These hints primarily apply to the other specific categories to detect contradictions.
+     * **Volume (`cum`, `m3`):** Expects `STRUCTURE_CONCRETE`, `EXCAVATION_EARTHWORK`.
+     * **Weight (`kg`, `mt`):** Expects `REINFORCEMENT_STEEL`, `STEEL_WORKS`.
+     * **Area (`sqm`, `m2`):** Expects `PLASTERING_WORK`, `PAINTING_FINISHING`, `FLOORING_TILE`, `MASONRY_WALL`, `FORMWORK_SHUTTERING`.
+
+ ### 📋 **STRICT SCHEMAS FOR "PRIME SEVEN"**
+
+ * **`STRUCTURE_CONCRETE`:** `final_material`: Default "Concrete" unless "PCC", "Screed Concrete", etc. is stated; `extracted_grade`: "M25", etc.
+ * **`REINFORCEMENT_STEEL`:** `final_material`: "Reinforcement Bars"; `extracted_grade`: "Fe500", etc.
+ * **`STEEL_WORKS`:** `final_material`: "Structural Steel"; `extracted_grade`: "MS Angles, Plates, Sections".
+ * **`MASONRY_WALL`:** `final_material`: Block type is a **must**; `extracted_grade`: Cement ratio is a **must**.
+ * **`PLASTERING_WORK`:** `final_material`: Plaster type is a **must**; `extracted_grade`: Ratio is a **must**; `extracted_dimensions`: Thickness is a **must**.
+ * **`FLOORING_TILE`:** `final_material`: Tile type is a **must**; `extracted_grade`: Cement ratio is a **must**.
+ * **`PAINTING_FINISHING`:** `final_material`: Paint type is a **must**; `extracted_grade`: Number of coats.
+
+ ---
+ ### **Line Items to Process & JSON Schema**
+ {items_text}
+ ```json
+ [{{
+   "item_id": 1,
+   "row_index": 123,
+   "final_category": "The determined category for this line item.",
+   "final_material": "The material, from header or new classification.",
+   "extracted_grade": "The grade/ratio, from header or updated from the line item.",
+   "extracted_dimensions": "The dimensions, from header or updated from the line item.",
+   "context_inheritance_applied": true,
+   "context_decision_reason": "INHERITED_NO_CHANGE | INHERITED_WITH_MODIFICATION | OVERRIDE_UNIT_CONTRADICTION | OVERRIDE_NEW_ACTIVITY"
  }}]
 ```
 

@@ -1,8 +1,8 @@
 """
 Stage 3 Extractor Module
 
-This is the most powerful module in the engine. It takes the AI-verified headers from Stage 2 
-and processes each individual line item, applying the principle of "context inheritance" 
+This is the most powerful module in the engine. It takes the AI-verified headers from Stage 2
+and processes each individual line item, applying the principle of "context inheritance"
 to classify items with high accuracy and consistency.
 """
 
@@ -20,6 +20,7 @@ from .patterns import (
     LOCATION_MAPPING,
     STRUCTURED_MATERIAL_RULES
 )
+from .material_standardizer import MaterialStandardizer
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,8 @@ class Stage3EnhancedContextInheritance:
 
     def __init__(self):
         self.api_calls = 0
-        logger.info(f"🔧 Stage 3 ENHANCED: Context inheritance with decision tracking")
+        self.standardizer = MaterialStandardizer()
+        logger.info(f"🔧 Stage 3 ENHANCED: Context inheritance with decision tracking + material standardization")
 
     def extract_location(self, description: str) -> str:
         """Extract standardized location from description"""
@@ -143,40 +145,78 @@ class Stage3EnhancedContextInheritance:
         
         return material or "Mixed Materials", grade, dimensions
 
+    def _validate_header_context_preservation(self, extracted_items: List[ExtractedLineItem], original_header: VerifiedHeader) -> str:
+        """Validate that header context was properly preserved across all batches"""
+        if not extracted_items:
+            return "No items to validate"
+
+        context_preserved_count = 0
+        category_preserved_count = 0
+        material_preserved_count = 0
+        specs_preserved_count = 0
+
+        for item in extracted_items:
+            if item.context_applied:
+                context_preserved_count += 1
+
+            if item.final_category == original_header.verified_category:
+                category_preserved_count += 1
+
+            if item.final_material == original_header.verified_material:
+                material_preserved_count += 1
+
+            if item.specifications_inherited == original_header.header_specifications:
+                specs_preserved_count += 1
+
+        total_items = len(extracted_items)
+        result = (
+            f"{context_preserved_count}/{total_items} context preserved, "
+            f"{category_preserved_count}/{total_items} category preserved, "
+            f"{material_preserved_count}/{total_items} material preserved, "
+            f"{specs_preserved_count}/{total_items} specs preserved"
+        )
+
+        # Log any context preservation issues
+        if context_preserved_count < total_items:
+            logger.warning(f"⚠️ CONTEXT LOSS DETECTED: {total_items - context_preserved_count} items lost header context")
+
+        return result
+
+
     async def extract_chunk_details_enhanced(self, chunk_info: Dict, verified_header: VerifiedHeader, chunk_items: List[Tuple]) -> List[ExtractedLineItem]:
         """🔧 FIXED: Enhanced context inheritance with location-only detection"""
         if not chunk_items:
             return []
 
-        # Scalable internal batching
-        OPTIMAL_BATCH_SIZE = 12
-        
+        # Reduced batch size to avoid MAX_TOKENS errors
+        OPTIMAL_BATCH_SIZE = 8
+
         if len(chunk_items) <= OPTIMAL_BATCH_SIZE:
             return await self._process_batch_with_enhanced_inheritance(chunk_info, verified_header, chunk_items, batch_num=1, total_batches=1)
         else:
             logger.info(f"🔧 ENHANCED INHERITANCE: Chunk {chunk_info['chunk_id']} has {len(chunk_items)} items - breaking into internal batches of {OPTIMAL_BATCH_SIZE}")
-            
+
             all_extracted_items = []
             total_batches = (len(chunk_items) + OPTIMAL_BATCH_SIZE - 1) // OPTIMAL_BATCH_SIZE
-            
+
             for i in range(0, len(chunk_items), OPTIMAL_BATCH_SIZE):
                 batch = chunk_items[i:i + OPTIMAL_BATCH_SIZE]
                 batch_num = (i // OPTIMAL_BATCH_SIZE) + 1
-                
+
                 logger.info(f"🔧 Processing enhanced inheritance batch {batch_num}/{total_batches} ({len(batch)} items)")
-                
+
                 batch_results = await self._process_batch_with_enhanced_inheritance(
                     chunk_info, verified_header, batch, batch_num, total_batches
                 )
                 all_extracted_items.extend(batch_results)
-            
+
             logger.info(f"🔧 ENHANCED INHERITANCE: Completed {total_batches} internal batches for chunk {chunk_info['chunk_id']}")
             return all_extracted_items
 
     async def _process_batch_with_enhanced_inheritance(self, chunk_info: Dict, verified_header: VerifiedHeader, batch_items: List[Tuple], batch_num: int, total_batches: int) -> List[ExtractedLineItem]:
         """🔧 FIXED: Process batch with enhanced context inheritance rules"""
-        MAX_RETRIES = 3
-        BASE_DELAY = 1.0
+        MAX_RETRIES = 2
+        BASE_DELAY = 0.5
         
         for attempt in range(MAX_RETRIES + 1):
             try:
@@ -246,21 +286,27 @@ class Stage3EnhancedContextInheritance:
             for item in processed_items
         ])
         
+        # Ensure header specifications are properly formatted
+        header_specs = verified_header.header_specifications or {}
+        header_specs_text = ", ".join([f"{k}: {v}" for k, v in header_specs.items()]) if header_specs else "No specific specifications"
+
+
         # Use our centralized prompt formatting
         final_prompt = format_stage3_prompt(
             verified_category=verified_header.verified_category,
             verified_material=verified_header.verified_material,
-            header_specifications=str(verified_header.header_specifications),
+            header_specifications=header_specs_text,
             items_text=items_text
         )
         
         # Use our new central API client
         extraction_data = await generate_content(final_prompt)
         self.api_calls += 1
-        
+
         if extraction_data is None:
             logger.error(f"AI call failed for line item batch {batch_num}. Falling back.")
             return self._create_enhanced_inheritance_fallback(chunk_info, verified_header, batch_items, "AI call failed")
+
         
         # Convert AI results to ExtractedLineItem objects
         extracted_items = []
@@ -285,7 +331,7 @@ class Stage3EnhancedContextInheritance:
                         row_idx, description, unit = item_tuple
                         quantity = ""
                     
-                    # Enhanced inheritance tracking
+                    # Simple inheritance tracking - just like the old working version
                     context_inherited = item_data.get('context_inheritance_applied', True)
                     material_change_detected = item_data.get('material_change_detected', False)
                     context_decision_reason = item_data.get('context_decision_reason', 'INHERITED_FROM_HEADER')
@@ -309,15 +355,58 @@ class Stage3EnhancedContextInheritance:
                     
                     # Preserve header specifications if context inherited
                     final_specs = verified_header.header_specifications.copy() if context_inherited else {}
+
                     
+                    # Standard category and material extraction - just like old version
+                    final_category = item_data.get('final_category', verified_header.verified_category)
+                    final_material = item_data.get('final_material', verified_header.verified_material)
+
+                    # 🔧 MATERIAL STANDARDIZATION: Apply standardization rules for carbon analysis
+                    standardized_material, standardized_grade, standardized_dimension = self.standardizer.standardize_material_entry(
+                        material=final_material,
+                        grade=ai_grade,
+                        category=final_category,
+                        dimension=ai_dimensions
+                    )
+
+                    # Use standardized values (always update, even if empty string)
+                    final_material = standardized_material
+                    ai_grade = standardized_grade
+                    ai_dimensions = standardized_dimension  # Update even if empty string
+
+                    # Standardize unit
+                    unit = self.standardizer.standardize_unit(unit)
+                    logger.debug(f"🔧 Standardized unit for row {row_idx}: '{unit}'")
+
+                    # Clear technical specs for categories that don't need them OR if it contains invalid values
+                    category_upper = final_category.upper() if final_category else ""
+                    should_clear_specs = any(keyword in category_upper for keyword in [
+                        "EXCAVATION", "EARTHWORK", "REINFORCEMENT", "FORMWORK", "SHUTTERING"
+                    ])
+
+                    # Also clear if technical specs contain invalid values
+                    if ai_tech_specs and isinstance(ai_tech_specs, str):
+                        tech_specs_lower = ai_tech_specs.lower().strip()
+                        invalid_specs = [
+                            "no specific", "not specified", "n/a", "na", "none",
+                            "nil", "tbd", "to be decided", "as per"
+                        ]
+                        if any(invalid in tech_specs_lower for invalid in invalid_specs):
+                            should_clear_specs = True
+                            logger.debug(f"🔧 Clearing invalid technical specs: '{ai_tech_specs}'")
+
+                    if should_clear_specs:
+                        logger.debug(f"🔧 Clearing technical specs for category: {final_category}")
+                        ai_tech_specs = ""  # Empty string, not None
+
                     extracted_items.append(ExtractedLineItem(
-                        original_row_index=row_idx, 
-                        original_description=description, 
+                        original_row_index=row_idx,
+                        original_description=description,
                         original_unit=unit,
                         original_quantity=quantity,
-                        chunk_id=chunk_info['chunk_id'], 
-                        final_category=item_data.get('final_category', verified_header.verified_category),
-                        final_material=item_data.get('final_material', verified_header.verified_material),
+                        chunk_id=chunk_info['chunk_id'],
+                        final_category=final_category,
+                        final_material=final_material,
                         extracted_grade=ai_grade, 
                         extracted_dimensions=ai_dimensions,
                         extracted_location=ai_location, 
@@ -336,7 +425,8 @@ class Stage3EnhancedContextInheritance:
                         context_decision_reason=context_decision_reason
                     ))
             
-            logger.info(f"🔧 ENHANCED INHERITANCE SUCCESS: Batch {batch_num} processed {len(extracted_items)} items with decision tracking")
+            logger.info(f"🔧 ENHANCED INHERITANCE SUCCESS: Batch {batch_num} processed {len(extracted_items)} items")
+
             return extracted_items
             
         except Exception as e:
@@ -346,6 +436,8 @@ class Stage3EnhancedContextInheritance:
     def _create_enhanced_inheritance_fallback(self, chunk_info: Dict, verified_header: VerifiedHeader, batch_items: List[Tuple], error_reason: str) -> List[ExtractedLineItem]:
         """🔧 FIXED: Strict inheritance fallback - ALWAYS inherit header context"""
         logger.info(f"🔧 STRICT INHERITANCE FALLBACK: All {len(batch_items)} items will inherit header context")
+        logger.info(f"🔧 FALLBACK CONTEXT PRESERVED: Category='{verified_header.verified_category}', Material='{verified_header.verified_material}'")
+        logger.info(f"🔧 FALLBACK SPECS PRESERVED: {verified_header.header_specifications}")
         
         fallback_items = []
         for item_tuple in batch_items:
@@ -383,13 +475,51 @@ class Stage3EnhancedContextInheritance:
                 # Always inherit - no material change detection in fallback
                 context_decision_reason = "FALLBACK_BUT_CONTEXT_PRESERVED"
                 confidence = 85.0  # High confidence in inheritance
-                
+
+                # 🔧 MATERIAL STANDARDIZATION: Apply standardization rules even in fallback
+                standardized_material, standardized_grade, standardized_dimension = self.standardizer.standardize_material_entry(
+                    material=material,
+                    grade=grade,
+                    category=category,
+                    dimension=thickness
+                )
+
+                # Use standardized values (always update, even if empty string)
+                material = standardized_material
+                grade = standardized_grade
+                thickness = standardized_dimension  # Update even if empty string
+
+                # Standardize unit
+                unit = self.standardizer.standardize_unit(unit)
+                logger.debug(f"🔧 Standardized unit for fallback row {row_idx}: '{unit}'")
+
+                # Clear technical specs for categories that don't need them OR if it contains invalid values
+                category_upper = category.upper() if category else ""
+                should_clear_specs = any(keyword in category_upper for keyword in [
+                    "EXCAVATION", "EARTHWORK", "REINFORCEMENT", "FORMWORK", "SHUTTERING"
+                ])
+
+                # Also clear if technical specs contain invalid values
+                if tech_specs and isinstance(tech_specs, str):
+                    tech_specs_lower = tech_specs.lower().strip()
+                    invalid_specs = [
+                        "no specific", "not specified", "n/a", "na", "none",
+                        "nil", "tbd", "to be decided", "as per"
+                    ]
+                    if any(invalid in tech_specs_lower for invalid in invalid_specs):
+                        should_clear_specs = True
+                        logger.debug(f"🔧 Clearing invalid technical specs: '{tech_specs}'")
+
+                if should_clear_specs:
+                    logger.debug(f"🔧 Clearing technical specs for category: {category}")
+                    tech_specs = ""  # Empty string, not None
+
                 fallback_items.append(ExtractedLineItem(
-                    original_row_index=row_idx, 
-                    original_description=description, 
+                    original_row_index=row_idx,
+                    original_description=description,
                     original_unit=unit,
                     original_quantity=quantity,
-                    chunk_id=chunk_info['chunk_id'], 
+                    chunk_id=chunk_info['chunk_id'],
                     final_category=category,
                     final_material=material, 
                     extracted_grade=grade, 
