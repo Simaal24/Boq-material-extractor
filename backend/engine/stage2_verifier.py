@@ -15,8 +15,12 @@ from typing import List, Dict
 from .data_structures import VerifiedHeader
 from .prompts import format_stage2_prompt
 from .gemini_client import generate_content
+from .patterns import BOQ_CATEGORIES
 
 logger = logging.getLogger(__name__)
+
+# Valid category names
+VALID_CATEGORIES = set(BOQ_CATEGORIES.keys())
 
 class Stage2EnhancedHeaderVerifier:
     """🔧 AI header verification with explicit activity priority examples"""
@@ -63,12 +67,19 @@ class Stage2EnhancedHeaderVerifier:
             for item in response_list:
                 # Find corresponding header info
                 header_info = next((h for h in batch if h['chunk_id'] == item.get('chunk_id')), None)
-                
+
+                # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
+                ai_category = item.get('verified_category', 'OTHERS')
+                if ai_category and ai_category.upper() not in VALID_CATEGORIES:
+                    logger.warning(f"⚠️ AI generated invalid category '{ai_category}' in Stage 2 - forcing to OTHERS")
+                    logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
+                    ai_category = "OTHERS"
+
                 batch_results.append(VerifiedHeader(
                     chunk_id=item.get('chunk_id', 0),
                     original_row_index=item.get('original_row_index', header_info['header_row'] if header_info else 0),
                     header_text=header_info['header_text'] if header_info else '',
-                    verified_category=item.get('verified_category', 'OTHERS'),
+                    verified_category=ai_category,
                     verified_material=item.get('verified_material', 'Mixed Materials'),
                     verification_status=item.get('verification_status', 'CONFIRMED'),
                     correction_reason=item.get('correction_reason', ''),

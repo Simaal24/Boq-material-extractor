@@ -26,9 +26,10 @@ interface VerificationGridProps {
   };
   onGenerateSummary: (correctedData: ExtractedItem[]) => void;
   onBack: () => void;
+  onViewSummary?: () => void;
 }
 
-const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extractionData, onGenerateSummary, onBack }) => {
+const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extractionData, onGenerateSummary, onBack, onViewSummary }) => {
   // Handle both sheets-based and legacy items-based data structure
   const initialData = extractionData?.sheets 
     ? extractionData.sheets.flatMap(sheet => sheet.items)  // Flatten sheets into items
@@ -40,7 +41,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
   // Predefined options for dropdowns
   const categoryOptions = [
     'STRUCTURE_CONCRETE',
-    'REINFORCEMENT_STEEL', 
+    'REINFORCEMENT_STEEL',
     'STEEL_WORKS',
     'MASONRY_WALL',
     'PLASTERING_WORK',
@@ -367,23 +368,31 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
       </div>
       
       <div className="mt-8 flex justify-center space-x-4">
-        <button 
+        <button
           onClick={onBack}
           className="bg-gray-200 text-gray-700 font-bold py-3 px-8 rounded-lg hover:bg-gray-300 transition-all shadow-md"
         >
           Back
         </button>
-        <button 
+        {onViewSummary && (
+          <button
+            onClick={onViewSummary}
+            className="bg-blue-500 text-white font-bold py-3 px-8 rounded-lg hover:bg-blue-600 transition-all shadow-md"
+          >
+            View Summary
+          </button>
+        )}
+        <button
           onClick={downloadExcel}
           className="bg-gray-600 text-white font-bold py-3 px-8 rounded-lg hover:bg-gray-700 transition-all shadow-md"
         >
           Download Excel
         </button>
-        <button 
-          onClick={() => onGenerateSummary(rowData)} 
+        <button
+          onClick={() => onGenerateSummary(rowData)}
           className="bg-teal-500 text-white font-bold py-3 px-8 rounded-lg hover:bg-teal-600 transition-all shadow-md"
         >
-          Generate Summary
+          Recalculate & Return
         </button>
       </div>
     </div>

@@ -51,6 +51,8 @@ from engine import (
     generate_summary_file
 )
 from engine.data_structures import ExtractedLineItem, VerifiedHeader
+from engine.carbon_coefficients import CarbonCoefficientsManager
+from engine.carbon_calculation_service import CarbonCalculationService
 
 # Configure logging
 logging.basicConfig(
@@ -91,6 +93,10 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # OPTIMIZATION: In-memory cache for analysis results to avoid re-running analysis
 analysis_cache = {}
+
+# Initialize Carbon Analysis components
+carbon_coefficients_manager = CarbonCoefficientsManager()
+carbon_service = None  # Will be initialized on first use
 
 # FIXED: Initialize Gemini client on startup with better error handling
 try:
@@ -582,12 +588,12 @@ def download_file(filename):
         # Security check - ensure filename is safe
         if not filename.endswith('.xlsx') or '..' in filename or '/' in filename:
             return jsonify({"error": "Invalid filename"}), 400
-        
+
         file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-        
+
         if not os.path.exists(file_path):
             return jsonify({"error": "File not found"}), 404
-        
+
         # Serve the Excel file
         return send_file(
             file_path,
@@ -595,10 +601,145 @@ def download_file(filename):
             download_name=filename,
             mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         )
-        
+
     except Exception as e:
         logger.error(f"Download error: {str(e)}")
         return jsonify({"error": f"Download failed: {str(e)}"}), 500
+
+@app.route('/api/carbon/calculate', methods=['POST'])
+def calculate_carbon():
+    """
+    Carbon Analysis: Calculate carbon emissions for BOQ summary data
+    """
+    global carbon_service
+
+    try:
+        data = request.get_json()
+
+        if not data or 'summary_data' not in data:
+            return jsonify({"error": "No summary data provided"}), 400
+
+        summary_data = data['summary_data']
+
+        logger.info(f"🌱 Calculating carbon emissions for {len(summary_data)} items")
+
+        # First pass: identify all concrete grades
+        concrete_grades = set()
+        has_items_without_grade = False
+
+        for item in summary_data:
+            category = item.get('Category', 'OTHERS')
+            if category == 'STRUCTURE_CONCRETE':
+                material = item.get('Material', '')
+                grade = item.get('Grade', '')
+
+                # Try to extract grade from material if not in Grade field
+                if not grade and material:
+                    import re
+                    match = re.search(r'M[-\s]?(\d{2})', material.upper())
+                    if match:
+                        grade = f"M{match.group(1)}"
+
+                if grade:
+                    concrete_grades.add(grade)
+                else:
+                    # Track if there are items without grade
+                    has_items_without_grade = True
+
+        # Add default grade if there are items without grade
+        # Use "M25 (Default)" to keep it separate from actual M25
+        if has_items_without_grade:
+            if 'M25' in concrete_grades:
+                # If M25 already exists, use a different key for default
+                concrete_grades.add('M25_DEFAULT')
+                logger.info(f"🌱 Adding M25_DEFAULT for items without grade (M25 already exists)")
+            else:
+                # If M25 doesn't exist, we can use M25 for both
+                concrete_grades.add('M25')
+                logger.info(f"🌱 Adding M25 as default for items without grade")
+
+        # Initialize concrete grade coefficients before creating service
+        if concrete_grades:
+            carbon_coefficients_manager.initialize_concrete_grades(list(concrete_grades))
+            logger.info(f"🌱 Initialized {len(concrete_grades)} concrete grades: {concrete_grades}")
+
+        # Initialize service with updated coefficients
+        coefficients = carbon_coefficients_manager.get_coefficients()
+        carbon_service = CarbonCalculationService(coefficients)
+
+        # Calculate carbon for each item using new service
+        carbon_data = carbon_service.calculate_summary(summary_data)
+
+        # Calculate total emissions
+        total_carbon = sum(item.get("carbon", 0) for item in carbon_data)
+
+        logger.info(f"✅ Carbon calculation complete: {total_carbon / 1000:.2f} Ton CO₂e")
+
+        return jsonify({
+            "message": "Carbon emissions calculated successfully",
+            "carbon_data": carbon_data,
+            "total_carbon_kg": total_carbon,
+            "total_carbon_tons": total_carbon / 1000
+        })
+
+    except Exception as e:
+        logger.error(f"Carbon calculation error: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({"error": f"Carbon calculation failed: {str(e)}"}), 500
+
+@app.route('/api/carbon/coefficients', methods=['GET'])
+def get_carbon_coefficients():
+    """
+    Carbon Analysis: Get current carbon coefficients
+    """
+    try:
+        coefficients = carbon_coefficients_manager.get_coefficients()
+
+        return jsonify({
+            "message": "Coefficients retrieved successfully",
+            "coefficients": coefficients
+        })
+
+    except Exception as e:
+        logger.error(f"Error retrieving coefficients: {str(e)}")
+        return jsonify({"error": f"Failed to retrieve coefficients: {str(e)}"}), 500
+
+@app.route('/api/carbon/coefficients', methods=['POST'])
+def update_carbon_coefficients():
+    """
+    Carbon Analysis: Update carbon coefficients with user-provided values
+    """
+    global carbon_service
+
+    try:
+        data = request.get_json()
+
+        if not data or 'coefficients' not in data:
+            return jsonify({"error": "No coefficients provided"}), 400
+
+        new_coefficients = data['coefficients']
+
+        logger.info("🌱 Updating carbon coefficients")
+
+        # Update the coefficients in manager
+        success = carbon_coefficients_manager.update_coefficients(new_coefficients)
+
+        if success:
+            # Update service with new coefficients
+            if carbon_service is not None:
+                carbon_service.update_coefficients(new_coefficients)
+
+            return jsonify({
+                "message": "Coefficients updated successfully",
+                "coefficients": carbon_coefficients_manager.get_coefficients()
+            })
+        else:
+            return jsonify({"error": "Failed to update coefficients"}), 500
+
+    except Exception as e:
+        logger.error(f"Error updating coefficients: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({"error": f"Failed to update coefficients: {str(e)}"}), 500
 
 @app.errorhandler(413)
 def too_large(e):

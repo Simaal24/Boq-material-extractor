@@ -18,11 +18,15 @@ from .gemini_client import generate_content
 from .patterns import (
     is_location_only_line,
     LOCATION_MAPPING,
-    STRUCTURED_MATERIAL_RULES
+    STRUCTURED_MATERIAL_RULES,
+    BOQ_CATEGORIES
 )
 from .material_standardizer import MaterialStandardizer
 
 logger = logging.getLogger(__name__)
+
+# Valid category names
+VALID_CATEGORIES = set(BOQ_CATEGORIES.keys())
 
 class Stage3EnhancedContextInheritance:
     """🔧 FIXED: Enhanced context inheritance with location-only detection and grade preservation"""
@@ -360,6 +364,12 @@ class Stage3EnhancedContextInheritance:
                     # Standard category and material extraction - just like old version
                     final_category = item_data.get('final_category', verified_header.verified_category)
                     final_material = item_data.get('final_material', verified_header.verified_material)
+
+                    # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
+                    if final_category and final_category.upper() not in VALID_CATEGORIES:
+                        logger.warning(f"⚠️ AI generated invalid category '{final_category}' at row {row_idx} - forcing to OTHERS")
+                        logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
+                        final_category = "OTHERS"
 
                     # 🔧 MATERIAL STANDARDIZATION: Apply standardization rules for carbon analysis
                     standardized_material, standardized_grade, standardized_dimension = self.standardizer.standardize_material_entry(

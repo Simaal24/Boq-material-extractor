@@ -4,6 +4,7 @@ import UploadComponent from './components/UploadComponent';
 import SheetSelectorComponent from './components/SheetSelectorComponent';
 import VerificationGridComponent from './components/VerificationGridComponent';
 import SummaryComponent from './components/SummaryComponent';
+import CarbonDashboard from './components/CarbonDashboard';
 import Spinner from './components/Spinner';
 
 function App() {
@@ -47,15 +48,15 @@ function App() {
   const handleExtract = async (fileIdentifier: string, selectedSheets: string[]) => {
     console.log('Extract called with:', fileIdentifier, selectedSheets);
     setAppState('processing');
-    
+
     try {
       const response = await axios.post('http://127.0.0.1:5000/api/extract', {
         file_path: fileIdentifier,
         selected_worksheets: selectedSheets
       });
-      
+
       console.log('Extraction successful:', response.data);
-      
+
       // PRESERVE WORKSHEET GROUPING - Keep items organized by sheet
       const sheets: any[] = [];
       const extractionData = response?.data?.extraction_data;
@@ -76,7 +77,7 @@ function App() {
               rowIndex: item?.original_row_index || index,
               worksheetName: sheetName  // Add worksheet name
             }));
-            
+
             if (items.length > 0) {
               sheets.push({
                 name: sheetName,
@@ -86,10 +87,23 @@ function App() {
           }
         });
       }
-      
+
       setExtractionData({ sheets });
-      setAppState('verify');
-      
+
+      // Flatten all items for summary generation
+      const allItems = sheets.flatMap(sheet => sheet.items);
+
+      // Generate summary automatically
+      const summaryResponse = await axios.post('http://127.0.0.1:5000/api/summarize', {
+        verified_data: allItems
+      });
+
+      console.log('Summary generated:', summaryResponse.data);
+      setSummaryData(summaryResponse.data);
+
+      // Go directly to carbon dashboard
+      setAppState('carbon');
+
     } catch (err: any) {
       console.error('Extraction error:', err);
       alert('Extraction failed: ' + (err?.response?.data?.error || 'Unknown error'));
@@ -100,21 +114,50 @@ function App() {
   const handleGenerateSummary = async (correctedData: any[]) => {
     console.log('Generate summary called with:', correctedData);
     setAppState('processing');
-    
+
     try {
       const response = await axios.post('http://127.0.0.1:5000/api/summarize', {
         verified_data: correctedData
       });
-      
+
       console.log('Summary generated:', response.data);
       setSummaryData(response.data);
-      setAppState('summary');
-      
+
+      // IMPORTANT: Update extractionData with the corrected data to persist changes
+      // Group corrected data back into sheets structure
+      const updatedSheets: any[] = [];
+      const sheetMap = new Map();
+
+      correctedData.forEach(item => {
+        const sheetName = item.worksheetName || 'Default';
+        if (!sheetMap.has(sheetName)) {
+          sheetMap.set(sheetName, []);
+        }
+        sheetMap.get(sheetName).push(item);
+      });
+
+      sheetMap.forEach((items, sheetName) => {
+        updatedSheets.push({ name: sheetName, items });
+      });
+
+      setExtractionData({ sheets: updatedSheets });
+
+      // Skip to carbon dashboard instead of summary view
+      setAppState('carbon');
+
     } catch (err: any) {
       console.error('Summary error:', err);
       alert('Summary generation failed: ' + (err?.response?.data?.error || 'Unknown error'));
       setAppState('verify');
     }
+  };
+
+  const handleReviewData = () => {
+    setAppState('verify');
+  };
+
+  const handleViewSummary = () => {
+    setAppState('summary');
   };
 
   const handleReset = () => {
@@ -131,12 +174,20 @@ function App() {
         setFileData(null);
         break;
       case 'verify':
-        setAppState('select');
-        setExtractionData(null);
+        // Go back to carbon dashboard if summary exists, otherwise to select
+        if (summaryData) {
+          setAppState('carbon');
+        } else {
+          setAppState('select');
+          setExtractionData(null);
+        }
         break;
       case 'summary':
-        setAppState('verify');
-        setSummaryData(null);
+        // Go back to carbon dashboard
+        setAppState('carbon');
+        break;
+      case 'carbon':
+        setAppState('select');
         break;
       default:
         break;
@@ -152,9 +203,11 @@ function App() {
       case 'processing':
         return <Spinner message="Processing your request..." />;
       case 'verify':
-        return <VerificationGridComponent extractionData={extractionData} onGenerateSummary={handleGenerateSummary} onBack={handleBack} />;
+        return <VerificationGridComponent extractionData={extractionData} onGenerateSummary={handleGenerateSummary} onBack={handleBack} onViewSummary={summaryData ? handleViewSummary : undefined} />;
       case 'summary':
         return <SummaryComponent summaryData={summaryData} onReset={handleReset} onBack={handleBack} />;
+      case 'carbon':
+        return <CarbonDashboard summaryData={summaryData} onReset={handleReset} onReviewData={handleReviewData} onViewSummary={handleViewSummary} />;
       default:
         return <UploadComponent onUploadSuccess={handleUploadSuccess} />;
     }
@@ -164,10 +217,7 @@ function App() {
       <header className="bg-white shadow-sm w-full">
         <div className="max-w-7xl mx-auto py-4 px-4 sm:px-6 lg:px-8 flex justify-between items-center">
           <div className="flex items-center">
-            <svg className="w-8 h-8 text-teal-500 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V7a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
-            </svg>
-            <h1 className="text-2xl font-bold text-gray-800">BOQ Analysis Tool</h1>
+            <h1 className="text-2xl font-bold text-gray-800">Carbon Calculator</h1>
           </div>
           {appState !== 'upload' && (
             <button onClick={handleReset} className="text-sm text-gray-500 hover:text-gray-800 transition">
@@ -184,7 +234,7 @@ function App() {
       </main>
       
       <footer className="text-center py-6 text-sm text-gray-500 w-full">
-        <p>&copy; 2025 BOQ App. All rights reserved.</p>
+        <p>&copy; 2025 Carbon Calculator. All rights reserved.</p>
       </footer>
     </div>
   );

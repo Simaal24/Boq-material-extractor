@@ -14,6 +14,26 @@ import re
 
 logger = logging.getLogger(__name__)
 
+# Valid categories from patterns.py
+VALID_CATEGORIES = {
+    "EXCAVATION_EARTHWORK",
+    "STRUCTURE_CONCRETE",
+    "REINFORCEMENT_STEEL",
+    "STEEL_WORKS",
+    "FORMWORK_SHUTTERING",
+    "MASONRY_WALL",
+    "PLASTERING_WORK",
+    "FLOORING_TILE",
+    "WATERPROOFING_MEMBRANE",
+    "PAINTING_FINISHING",
+    "JOINERY_DOORS",
+    "GLAZING",
+    "MEP_ELECTRICAL",
+    "MEP_PLUMBING",
+    "DEMOLITION",
+    "OTHERS"
+}
+
 class FixedBOQSummarizer:
     """Handles Material Summarization with aggregation by Category, Material, Grade, and Specification"""
     
@@ -48,6 +68,29 @@ class FixedBOQSummarizer:
         }
         
         logger.info("📊 BOQ Summarizer initialized - Material Summary generation")
+
+    def validate_and_fix_category(self, category: str) -> str:
+        """
+        Validate category against defined BOQ_CATEGORIES.
+        If invalid, force to OTHERS and log a warning.
+
+        Args:
+            category: Category string to validate
+
+        Returns:
+            Valid category string (original or OTHERS)
+        """
+        if not category:
+            return "OTHERS"
+
+        category_upper = str(category).strip().upper()
+
+        if category_upper in VALID_CATEGORIES:
+            return category_upper
+        else:
+            logger.warning(f"⚠️ Invalid category '{category}' found - forcing to OTHERS")
+            logger.warning(f"   Valid categories are: {', '.join(sorted(VALID_CATEGORIES))}")
+            return "OTHERS"
 
     def create_material_summary_sheet_fixed(self, df: pd.DataFrame) -> pd.DataFrame:
         """Create Material Summary - No Double Counting, All Rows Included"""
@@ -548,7 +591,17 @@ class FixedBOQSummarizer:
         for col in ['Category', 'Material', 'Unit', 'Grade']:
             if col in available_cols:
                 working_df[available_cols[col]] = working_df[available_cols[col]].fillna('').astype(str)
-        
+
+        # VALIDATE AND FIX CATEGORIES - Force invalid categories to OTHERS
+        if 'Category' in available_cols:
+            logger.info(f"📊 Validating categories before summarization...")
+            working_df[available_cols['Category']] = working_df[available_cols['Category']].apply(
+                self.validate_and_fix_category
+            )
+            invalid_count = (working_df[available_cols['Category']] == 'OTHERS').sum()
+            if invalid_count > 0:
+                logger.warning(f"⚠️ Found and fixed {invalid_count} rows with invalid categories")
+
         # Group by Category, Material, Unit, Grade and sum quantities
         group_cols = [
             available_cols['Category'],
