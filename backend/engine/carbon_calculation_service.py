@@ -8,11 +8,17 @@ Design Principles:
 - Open/Closed: Easy to add new material calculators without modifying existing code
 - Dependency Injection: Coefficients managed externally
 - Testability: Pure functions with no side effects
+- Strict Validation: Only calculate for supported units and materials
 """
 
 from typing import Dict, List, Any, Optional, Protocol
 from dataclasses import dataclass
 import logging
+from .carbon_validation import (
+    validate_and_prepare_calculation,
+    get_unsupported_material_key
+)
+from .dynamic_coefficient_manager import DynamicCoefficientManager
 
 logger = logging.getLogger(__name__)
 
@@ -800,27 +806,37 @@ class FlooringCalculator:
             logger.warning(f"⚠️ Unknown unit '{unit}' for flooring, treating as sqm")
             return quantity
 
-    def _detect_material_type(self, material: str) -> str:
+    def _detect_material_type(self, material: str, coefficients: Dict[str, Any]) -> str:
         """
         Detect flooring material type from material string.
+        Now checks for predefined materials AND custom user-defined materials.
 
         Args:
             material: Material description
+            coefficients: Coefficient data to check for custom materials
 
         Returns:
-            str: 'vitrified_tiles', 'granite', or 'unknown'
+            str: Material key (e.g., 'vitrified_tiles', 'granite', 'marble', 'custom_key')
         """
         material_lower = (material or "").lower()
 
-        if any(keyword in material_lower for keyword in ['vitrified', 'vitreous']):
-            logger.info(f"🏠 Detected flooring type: Vitrified Tiles")
-            return 'vitrified_tiles'
-        elif any(keyword in material_lower for keyword in ['granite']):
-            logger.info(f"🏠 Detected flooring type: Granite")
-            return 'granite'
-        else:
-            logger.warning(f"⚠️ Unknown flooring type from '{material}', defaulting to vitrified_tiles")
-            return 'vitrified_tiles'
+        # Check predefined material types first
+        material_keywords = {
+            'vitrified_tiles': ['vitrified', 'vitreous'],
+            'granite': ['granite'],
+            'marble': ['marble'],
+            'cement_tiles': ['cement tile', 'cement flooring'],
+            'clay_tiles': ['clay tile', 'terracotta'],
+            'paver_tiles': ['paver', 'interlocking']
+        }
+
+        for mat_key, keywords in material_keywords.items():
+            if any(keyword in material_lower for keyword in keywords):
+                logger.info(f"🏠 Detected flooring type: {mat_key}")
+                return mat_key
+
+        logger.warning(f"⚠️ Unknown flooring type from '{material}', will use generic calculator")
+        return 'unknown'
 
     def calculate(
         self,
@@ -853,7 +869,13 @@ class FlooringCalculator:
         area_sqm = self._convert_to_sqm(quantity, unit, default_width_m)
 
         # Detect material type
-        material_type = self._detect_material_type(material)
+        material_type = self._detect_material_type(material, coefficients)
+
+        # Handle unknown materials - use generic calculator
+        if material_type == 'unknown':
+            logger.info(f"🏠 Using generic calculator for unknown flooring material: {material}")
+            generic_calc = GenericMaterialCalculator(self.CATEGORY)
+            return generic_calc.calculate(material, quantity, unit, coefficients, metadata)
 
         if material_type == 'vitrified_tiles':
             # Vitrified Tiles: sqm → kg → emission
@@ -888,16 +910,18 @@ class FlooringCalculator:
                 }
             )
 
-        elif material_type == 'granite':
-            # Granite: Direct emission per sqm
-            granite_data = flooring_coeffs.get('granite', {})
-            emission_factor = granite_data.get('emissionFactor', {}).get('value', 24)  # kg CO₂e/m2
+        elif material_type in ['granite', 'marble', 'cement_tiles', 'clay_tiles', 'paver_tiles']:
+            # Direct emission per sqm for these materials
+            material_data = flooring_coeffs.get(material_type, {})
+            emission_factor = material_data.get('emissionFactor', {}).get('value', 0.0)
+
+            needs_input = emission_factor == 0
 
             # Direct calculation
             total_carbon_kg = area_sqm * emission_factor
 
             logger.info(
-                f"🏠 Granite calculation: {area_sqm:.2f} sqm × {emission_factor} kg CO₂e/m2 = {total_carbon_kg:.2f} kg CO₂e"
+                f"🏠 {material_type.title()} calculation: {area_sqm:.2f} sqm × {emission_factor} kg CO₂e/m2 = {total_carbon_kg:.2f} kg CO₂e"
             )
 
             return CarbonResult(
@@ -906,11 +930,12 @@ class FlooringCalculator:
                 quantity=quantity,
                 unit=unit,
                 total_carbon_kg=total_carbon_kg,
-                breakdown={'granite': total_carbon_kg},
+                breakdown={material_type: total_carbon_kg},
                 metadata={
-                    'material_type': 'granite',
+                    'material_type': material_type,
                     'area_sqm': area_sqm,
-                    'emission_factor': emission_factor
+                    'emission_factor': emission_factor,
+                    'needs_input': needs_input
                 }
             )
 
@@ -928,14 +953,73 @@ class FlooringCalculator:
 
 
 # ============================================================================
-# Generic Material Calculator
+# Generic Material Calculator (User-Defined Coefficients)
 # ============================================================================
 
 class GenericMaterialCalculator:
-    """Handles carbon calculation for generic materials with simple emission factors."""
+    """
+    Handles carbon calculation for materials with user-defined emission factors.
+
+    This calculator supports ANY material/unit combination by using a simple formula:
+    Carbon (kg CO₂e) = Quantity × Emission Factor
+
+    Where Emission Factor is in units of: kg CO₂e/<extracted_unit>
+    """
 
     def __init__(self, category: str):
         self.category = category
+
+    def _find_coefficient(
+        self,
+        material: str,
+        coefficients: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Find user-defined coefficient for this material.
+
+        Args:
+            material: Material name (standardized)
+            coefficients: Full coefficient structure
+
+        Returns:
+            Coefficient dict if found, None otherwise
+        """
+        # Normalize material name for lookup
+        material_key = material.lower().replace(" ", "_").replace("-", "_")
+
+        # Map all categories
+        category_mapping = {
+            'FLOORING_TILE': 'Flooring',
+            'MASONRY_WALL': 'Masonry',
+            'PLASTERING_WORK': 'Plastering',
+            'STRUCTURE_CONCRETE': 'Concrete',
+            'REINFORCEMENT_STEEL': 'Reinforcement_Steel',
+            'STEEL_WORKS': 'Steel_Works',
+            'EXCAVATION_EARTHWORK': 'Excavation',
+            'FORMWORK_SHUTTERING': 'Formwork',
+            'WATERPROOFING_MEMBRANE': 'Waterproofing',
+            'PAINTING_FINISHING': 'Painting',
+            'JOINERY_DOORS': 'Joinery',
+            'GLAZING': 'Glazing',
+            'MEP_ELECTRICAL': 'MEP_Electrical',
+            'MEP_PLUMBING': 'MEP_Plumbing',
+            'DEMOLITION': 'Demolition',
+            'OTHERS': 'Others'
+        }
+
+        coeff_category = category_mapping.get(self.category, self.category)
+
+        # Look for material in coefficient structure
+        if coeff_category in coefficients:
+            category_coeffs = coefficients[coeff_category]
+
+            # Check direct material match
+            if material_key in category_coeffs:
+                logger.debug(f"Found coefficient in {coeff_category} for {material_key}")
+                return category_coeffs[material_key]
+
+        logger.debug(f"No coefficient found for {material_key} in {coeff_category}")
+        return None
 
     def calculate(
         self,
@@ -945,25 +1029,61 @@ class GenericMaterialCalculator:
         coefficients: Dict[str, Any],
         metadata: Optional[Dict[str, Any]] = None
     ) -> CarbonResult:
-        """Calculate carbon emission using simple emission factor."""
-        # For generic materials, use a default emission factor
-        # This can be extended based on material type
+        """
+        Calculate carbon emission using user-defined emission factor.
 
-        emission_factor = 0.0  # Default
+        Formula: carbon_kg = quantity × emission_factor
+        Where emission_factor is in kg CO₂e/<unit>
+        """
+        # Try to find user-defined coefficient
+        coeff_data = self._find_coefficient(material, coefficients)
 
-        # Try to find matching coefficient
-        # (This is a placeholder - can be enhanced with material matching logic)
+        if coeff_data:
+            # Extract emission factor
+            emission_factor = coeff_data.get('emissionFactor', {}).get('value', 0.0)
+            source = coeff_data.get('emissionFactor', {}).get('source', 'User Defined')
 
-        total_carbon = quantity * emission_factor
+            if emission_factor > 0:
+                # Calculate carbon
+                total_carbon = quantity * emission_factor
+
+                logger.info(
+                    f"🔧 Generic calculation for '{material}': "
+                    f"{quantity} {unit} × {emission_factor} kg CO₂e/{unit} = {total_carbon:.2f} kg CO₂e"
+                )
+
+                return CarbonResult(
+                    category=self.category,
+                    material=material,
+                    quantity=quantity,
+                    unit=unit,
+                    total_carbon_kg=total_carbon,
+                    breakdown={material: total_carbon},
+                    metadata={
+                        'emission_factor': emission_factor,
+                        'source': source,
+                        'calculation_type': 'user_defined'
+                    }
+                )
+
+        # No coefficient found or emission factor is 0
+        logger.warning(
+            f"⚠️ No user-defined coefficient found for '{material}' in {self.category}. "
+            f"Carbon emission set to 0. User needs to define coefficient."
+        )
 
         return CarbonResult(
             category=self.category,
             material=material,
             quantity=quantity,
             unit=unit,
-            total_carbon_kg=total_carbon,
-            breakdown={material: total_carbon},
-            metadata={'emission_factor': emission_factor}
+            total_carbon_kg=0.0,
+            breakdown={},
+            metadata={
+                'error': 'No user-defined coefficient',
+                'needs_coefficient': True,
+                'expected_unit': f'kg CO₂e/{unit}'
+            }
         )
 
 
@@ -981,14 +1101,16 @@ class CarbonCalculationService:
     - Provides unified interface for carbon analysis
     """
 
-    def __init__(self, coefficients: Dict[str, Any]):
+    def __init__(self, coefficients: Dict[str, Any], dynamic_manager: Optional[DynamicCoefficientManager] = None):
         """
         Initialize service with coefficient data.
 
         Args:
             coefficients: Complete coefficient structure
+            dynamic_manager: Optional dynamic coefficient manager for tracking undefined materials
         """
         self.coefficients = coefficients
+        self.dynamic_manager = dynamic_manager if dynamic_manager else DynamicCoefficientManager()
 
         # Register material calculators
         self.calculators: Dict[str, MaterialCalculator] = {
@@ -1004,6 +1126,8 @@ class CarbonCalculationService:
         # Fallback for unregistered categories
         self.default_calculator = GenericMaterialCalculator('OTHERS')
 
+        logger.info("🌱 Carbon Calculation Service initialized with dynamic coefficient tracking")
+
     def calculate_item(
         self,
         category: str,
@@ -1015,6 +1139,8 @@ class CarbonCalculationService:
         """
         Calculate carbon emission for a single line item.
 
+        NEW BEHAVIOR: Automatically validates and creates placeholders for unsupported materials.
+
         Args:
             category: BOQ category
             material: Material description
@@ -1025,7 +1151,39 @@ class CarbonCalculationService:
         Returns:
             CarbonResult with detailed emission data
         """
-        # Get appropriate calculator
+        # Validate and check if we need to create placeholder
+        should_calc, placeholder, reason = validate_and_prepare_calculation(
+            category, material, quantity, unit
+        )
+
+        if not should_calc and placeholder:
+            # Material needs user-defined coefficient
+            # Register INDIVIDUAL item with dynamic manager (NO aggregation)
+            specification = metadata.get('Specification', '') if metadata else ''
+            grade = metadata.get('Grade', '') if metadata else ''
+
+            self.dynamic_manager.register_undefined_item(
+                category=category,
+                material=material,
+                quantity=quantity,
+                unit=unit,
+                specification=specification,
+                grade=grade
+            )
+
+            # Use generic calculator for this material
+            logger.info(f"🔧 Using generic calculator for {material} (needs user input)")
+            generic_calc = GenericMaterialCalculator(category)
+            result = generic_calc.calculate(
+                material=material,
+                quantity=quantity,
+                unit=unit,
+                coefficients=self.coefficients,
+                metadata=metadata
+            )
+            return result
+
+        # Get appropriate calculator for supported materials
         calculator = self.calculators.get(category, self.default_calculator)
 
         # Calculate
@@ -1037,6 +1195,22 @@ class CarbonCalculationService:
                 coefficients=self.coefficients,
                 metadata=metadata
             )
+
+            # Check if result has 0 carbon and needs_input flag - register with dynamic manager
+            if result.total_carbon_kg == 0 and result.metadata.get('needs_input', False):
+                logger.info(f"📝 Material '{material}' calculated to 0, registering with dynamic manager")
+                specification = metadata.get('Specification', '') if metadata else ''
+                grade = metadata.get('Grade', '') if metadata else ''
+
+                self.dynamic_manager.register_undefined_item(
+                    category=category,
+                    material=material,
+                    quantity=quantity,
+                    unit=unit,
+                    specification=specification,
+                    grade=grade
+                )
+
             return result
         except Exception as e:
             logger.error(f"Error calculating carbon for {category}/{material}: {e}")
@@ -1049,6 +1223,92 @@ class CarbonCalculationService:
                 breakdown={},
                 metadata={'error': str(e)}
             )
+
+    def _store_placeholder(self, category: str, material: str, placeholder: Dict[str, Any]) -> None:
+        """
+        Store a coefficient placeholder in the coefficients structure.
+
+        Args:
+            category: BOQ category
+            material: Material name
+            placeholder: Placeholder coefficient structure
+        """
+        # Map BOQ category to coefficient category
+        category_mapping = {
+            'FLOORING_TILE': 'Flooring',
+            'MASONRY_WALL': 'Masonry',
+            'PLASTERING_WORK': 'Plastering',
+            'STRUCTURE_CONCRETE': 'Concrete',
+            'REINFORCEMENT_STEEL': 'Reinforcement_Steel',
+            'STEEL_WORKS': 'Steel_Works',
+            'EXCAVATION_EARTHWORK': 'Excavation',
+            'FORMWORK_SHUTTERING': 'Formwork',
+            'WATERPROOFING_MEMBRANE': 'Waterproofing',
+            'PAINTING_FINISHING': 'Painting',
+            'JOINERY_DOORS': 'Joinery',
+            'GLAZING': 'Glazing',
+            'MEP_ELECTRICAL': 'MEP_Electrical',
+            'MEP_PLUMBING': 'MEP_Plumbing',
+            'DEMOLITION': 'Demolition',
+            'OTHERS': 'Others'
+        }
+
+        coeff_category = category_mapping.get(category, category)
+
+        # Ensure category exists
+        if coeff_category not in self.coefficients:
+            self.coefficients[coeff_category] = {}
+
+        # Ensure custom_materials section exists
+        if 'custom_materials' not in self.coefficients[coeff_category]:
+            self.coefficients[coeff_category]['custom_materials'] = {}
+
+        # Create material key
+        material_key = material.lower().replace(" ", "_").replace("-", "_")
+
+        # Only add if not already present
+        if material_key not in self.coefficients[coeff_category]['custom_materials']:
+            self.coefficients[coeff_category]['custom_materials'][material_key] = placeholder
+            logger.info(f"📝 Stored placeholder for '{material}' in {coeff_category}.custom_materials.{material_key}")
+        else:
+            logger.debug(f"Placeholder for '{material}' already exists, skipping")
+
+    def _merge_user_coefficient(self, category: str, material_key: str, user_coeff: Dict[str, Any]) -> None:
+        """
+        Merge user-provided coefficient into main coefficients.
+
+        Args:
+            category: BOQ category
+            material_key: Material key
+            user_coeff: User coefficient data
+        """
+        category_mapping = {
+            'FLOORING_TILE': 'Flooring',
+            'MASONRY_WALL': 'Masonry',
+            'PLASTERING_WORK': 'Plastering',
+            'STRUCTURE_CONCRETE': 'Concrete',
+            'REINFORCEMENT_STEEL': 'Reinforcement_Steel',
+            'STEEL_WORKS': 'Steel_Works',
+            'EXCAVATION_EARTHWORK': 'Excavation',
+            'FORMWORK_SHUTTERING': 'Formwork',
+            'WATERPROOFING_MEMBRANE': 'Waterproofing',
+            'PAINTING_FINISHING': 'Painting',
+            'JOINERY_DOORS': 'Joinery',
+            'GLAZING': 'Glazing',
+            'MEP_ELECTRICAL': 'MEP_Electrical',
+            'MEP_PLUMBING': 'MEP_Plumbing',
+            'DEMOLITION': 'Demolition',
+            'OTHERS': 'Others'
+        }
+
+        coeff_category = category_mapping.get(category, category)
+
+        if coeff_category in self.coefficients:
+            if 'custom_materials' not in self.coefficients[coeff_category]:
+                self.coefficients[coeff_category]['custom_materials'] = {}
+
+            self.coefficients[coeff_category]['custom_materials'][material_key] = user_coeff
+            logger.info(f"✅ Merged user coefficient for {material_key} in {coeff_category}")
 
     def calculate_summary(self, summary_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """

@@ -1,1 +1,11 @@
 backend/engine/.env
+backend/temp_uploads/
+backend/nul
+backend/engine/Untitled
+backend/engine/__pycache__/
+backend/engine/_results.json
+backend/engine/_test_run.py
+frontend/node_modules/
+node_modules/
+__pycache__/
+*.pyc

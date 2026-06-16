@@ -41,8 +41,8 @@ if not env_loaded:
 
 # Import our refactored engine modules
 from engine import (
-    run_initial_analysis, 
-    FileExtraction, 
+    run_initial_analysis,
+    FileExtraction,
     WorksheetExtraction,
     initialize_client,
     get_usage_stats,
@@ -53,6 +53,7 @@ from engine import (
 from engine.data_structures import ExtractedLineItem, VerifiedHeader
 from engine.carbon_coefficients import CarbonCoefficientsManager
 from engine.carbon_calculation_service import CarbonCalculationService
+from engine.dynamic_coefficient_manager import DynamicCoefficientManager
 
 # Configure logging
 logging.basicConfig(
@@ -96,6 +97,7 @@ analysis_cache = {}
 
 # Initialize Carbon Analysis components
 carbon_coefficients_manager = CarbonCoefficientsManager()
+dynamic_coeff_manager = DynamicCoefficientManager()
 carbon_service = None  # Will be initialized on first use
 
 # FIXED: Initialize Gemini client on startup with better error handling
@@ -663,9 +665,18 @@ def calculate_carbon():
             carbon_coefficients_manager.initialize_concrete_grades(list(concrete_grades))
             logger.info(f"🌱 Initialized {len(concrete_grades)} concrete grades: {concrete_grades}")
 
-        # Initialize service with updated coefficients
+        # Initialize or update service with coefficients and dynamic manager
         coefficients = carbon_coefficients_manager.get_coefficients()
-        carbon_service = CarbonCalculationService(coefficients)
+
+        if carbon_service is None:
+            # First time - create service
+            carbon_service = CarbonCalculationService(coefficients, dynamic_coeff_manager)
+            logger.info("🌱 Created new carbon calculation service")
+        else:
+            # Service exists - just update coefficients
+            carbon_service.update_coefficients(coefficients)
+            carbon_service.dynamic_manager = dynamic_coeff_manager
+            logger.info("🌱 Updated existing carbon calculation service with new coefficients")
 
         # Calculate carbon for each item using new service
         carbon_data = carbon_service.calculate_summary(summary_data)
@@ -741,6 +752,152 @@ def update_carbon_coefficients():
         logger.error(traceback.format_exc())
         return jsonify({"error": f"Failed to update coefficients: {str(e)}"}), 500
 
+@app.route('/api/carbon/dynamic-coefficients/summary', methods=['GET'])
+def get_dynamic_coefficients_summary():
+    """
+    Get summary of all undefined items across all categories
+    """
+    try:
+        summary = dynamic_coeff_manager.get_all_summary()
+
+        return jsonify({
+            "message": "Dynamic coefficients summary retrieved successfully",
+            "summary": summary
+        })
+
+    except Exception as e:
+        logger.error(f"Error getting dynamic coefficients summary: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({"error": f"Failed to get summary: {str(e)}"}), 500
+
+
+@app.route('/api/carbon/dynamic-coefficients/<category>', methods=['GET'])
+def get_category_dynamic_coefficients(category):
+    """
+    Get all undefined items for a specific category (NOT aggregated)
+
+    Args:
+        category: BOQ category (e.g., "FLOORING_TILE", "MASONRY_WALL")
+
+    Returns:
+        Individual BOQ items that need coefficients, with their specific quantities
+    """
+    try:
+        category_data = dynamic_coeff_manager.get_category_items(category)
+
+        return jsonify({
+            "message": f"Dynamic coefficients for {category} retrieved successfully",
+            "data": category_data
+        })
+
+    except Exception as e:
+        logger.error(f"Error getting category dynamic coefficients: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({"error": f"Failed to get category coefficients: {str(e)}"}), 500
+
+
+@app.route('/api/carbon/dynamic-coefficients/<category>', methods=['POST'])
+def set_category_dynamic_coefficients(category):
+    """
+    Set user-defined coefficients for materials in a category
+
+    Request body:
+    {
+        "coefficients": {
+            "material_key": emission_factor_value,
+            ...
+        }
+    }
+    """
+    global carbon_service
+
+    try:
+        data = request.get_json()
+
+        if not data or 'coefficients' not in data:
+            return jsonify({"error": "No coefficients provided"}), 400
+
+        coefficients = data['coefficients']
+
+        logger.info(f"🔧 Setting dynamic coefficients for {category}: {len(coefficients)} materials")
+
+        # Set the coefficients
+        results = dynamic_coeff_manager.bulk_set_coefficients(category, coefficients)
+
+        # Export to standard coefficient structure
+        exported = dynamic_coeff_manager.export_to_coefficient_structure()
+
+        # Merge with main coefficients
+        current_coeffs = carbon_coefficients_manager.get_coefficients()
+
+        for coeff_category, cat_data in exported.items():
+            if coeff_category not in current_coeffs:
+                current_coeffs[coeff_category] = {}
+            if 'custom_materials' not in current_coeffs[coeff_category]:
+                current_coeffs[coeff_category]['custom_materials'] = {}
+
+            current_coeffs[coeff_category]['custom_materials'].update(
+                cat_data.get('custom_materials', {})
+            )
+
+        # Update coefficient manager
+        carbon_coefficients_manager.update_coefficients(current_coeffs)
+
+        # Update service if it exists
+        if carbon_service is not None:
+            carbon_service.update_coefficients(current_coeffs)
+            # Also update the dynamic manager reference
+            carbon_service.dynamic_manager = dynamic_coeff_manager
+
+        # Get updated category data
+        updated_data = dynamic_coeff_manager.get_category_undefined_materials(category)
+
+        return jsonify({
+            "message": f"Successfully updated {len(coefficients)} coefficients for {category}",
+            "results": results,
+            "updated_data": updated_data
+        })
+
+    except Exception as e:
+        logger.error(f"Error setting dynamic coefficients: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({"error": f"Failed to set coefficients: {str(e)}"}), 500
+
+
+@app.route('/api/carbon/dynamic-coefficients/clear/<category>', methods=['DELETE'])
+def clear_category_dynamic_coefficients(category):
+    """
+    Clear all dynamic coefficients for a category
+    """
+    try:
+        dynamic_coeff_manager.clear_category(category)
+
+        return jsonify({
+            "message": f"Cleared all dynamic coefficients for {category}"
+        })
+
+    except Exception as e:
+        logger.error(f"Error clearing dynamic coefficients: {str(e)}")
+        return jsonify({"error": f"Failed to clear coefficients: {str(e)}"}), 500
+
+
+@app.route('/api/carbon/dynamic-coefficients/clear-all', methods=['DELETE'])
+def clear_all_dynamic_coefficients():
+    """
+    Clear all dynamic coefficients across all categories
+    """
+    try:
+        dynamic_coeff_manager.clear_all()
+
+        return jsonify({
+            "message": "Cleared all dynamic coefficients"
+        })
+
+    except Exception as e:
+        logger.error(f"Error clearing all dynamic coefficients: {str(e)}")
+        return jsonify({"error": f"Failed to clear all coefficients: {str(e)}"}), 500
+
+
 @app.errorhandler(413)
 def too_large(e):
     """Handle file too large error"""
@@ -768,4 +925,4 @@ if __name__ == '__main__':
         logger.warning("⚠️ Server starting WITHOUT Gemini AI (check .env file)")
         logger.warning("🔧 Place your .env file in the /backend/engine/ folder with: GEMINI_API_KEY=your_actual_key")
     
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    app.run(debug=True, host='0.0.0.0', port=5000, use_reloader=False)

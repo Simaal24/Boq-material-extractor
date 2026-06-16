@@ -94,7 +94,38 @@ DEFAULT_COEFFICIENTS = {
                 "source": "American EPD"
             }
         },
-        "custom_materials": {}  # Users can add extracted materials here with custom coefficients
+        "marble": {
+            "emissionFactor": {
+                "value": 0.0,  # kg CO₂e/m2 - USER MUST DEFINE
+                "unit": "kg CO₂e/m2",
+                "source": "User Defined"
+            },
+            "needs_input": True
+        },
+        "cement_tiles": {
+            "emissionFactor": {
+                "value": 0.0,  # kg CO₂e/m2 - USER MUST DEFINE
+                "unit": "kg CO₂e/m2",
+                "source": "User Defined"
+            },
+            "needs_input": True
+        },
+        "clay_tiles": {
+            "emissionFactor": {
+                "value": 0.0,  # kg CO₂e/m2 - USER MUST DEFINE
+                "unit": "kg CO₂e/m2",
+                "source": "User Defined"
+            },
+            "needs_input": True
+        },
+        "paver_tiles": {
+            "emissionFactor": {
+                "value": 0.0,  # kg CO₂e/m2 - USER MUST DEFINE
+                "unit": "kg CO₂e/m2",
+                "source": "User Defined"
+            },
+            "needs_input": True
+        }
     },
     "Finishing": {}, # Blank for now
     "Other": {}      # Blank for now
@@ -288,14 +319,3 @@ class CarbonCoefficientsManager:
         logger.info(f"🌱 Calculated {total_emission:.2f} kg CO₂e for {quantity} cum of {grade_upper}")
         return total_emission
 
-    def get_masonry_emission(self, quantity_sqm: float, block_width_mm: int = None) -> float:
-        """Blank for now - returns 0"""
-        return 0.0
-
-    def get_finishing_emission(self, quantity_sqm: float) -> float:
-        """Blank for now - returns 0"""
-        return 0.0
-
-    def get_other_material_emission(self, material: str, quantity: float) -> float:
-        """Blank for now - returns 0"""
-        return 0.0

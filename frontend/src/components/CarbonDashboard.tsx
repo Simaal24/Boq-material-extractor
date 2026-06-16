@@ -17,6 +17,7 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
   const [editingCategory, setEditingCategory] = useState<string | null>(null);
   const [carbonData, setCarbonData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [dynamicCoeffSummary, setDynamicCoeffSummary] = useState<any>(null);
 
   // Fetch coefficients and calculate carbon on mount
   useEffect(() => {
@@ -35,6 +36,15 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
         const coeffResponse = await axios.get('http://127.0.0.1:5000/api/carbon/coefficients');
         console.log('Fetched coefficients:', coeffResponse.data.coefficients);
         setCoefficients(coeffResponse.data.coefficients);
+
+        // Fetch dynamic coefficient summary
+        try {
+          const dynamicResponse = await axios.get('http://127.0.0.1:5000/api/carbon/dynamic-coefficients/summary');
+          console.log('Dynamic coefficients summary:', dynamicResponse.data.summary);
+          setDynamicCoeffSummary(dynamicResponse.data.summary);
+        } catch (err) {
+          console.error('Error fetching dynamic coefficients:', err);
+        }
 
         setLoading(false);
       } catch (error) {
@@ -126,6 +136,7 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
           coefficients={coefficients}
           onSave={handleSaveCoefficients}
           onCancel={() => setIsCoeffModalOpen(false)}
+          dynamicCoeffSummary={dynamicCoeffSummary}
         />
       </Modal>
 
@@ -215,31 +226,30 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
                   </span>
                 </div>
                 <div className="w-12 flex justify-end items-center space-x-2">
-                  {(category === 'STRUCTURE_CONCRETE' || category === 'REINFORCEMENT_STEEL' || category === 'STEEL_WORKS' || category === 'MASONRY_WALL' || category === 'PLASTERING_WORK' || category === 'FLOORING_TILE') && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleOpenCoeffEditor(category);
-                      }}
-                      className="p-1 text-gray-400 hover:text-rose-600 rounded-full hover:bg-rose-100 transition-colors"
-                      title={`Edit ${category.toLowerCase().replace('_', ' ')} coefficients`}
-                    >
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
-                        ></path>
-                        <path
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="2"
-                          d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
-                        ></path>
-                      </svg>
-                    </button>
-                  )}
+                  {/* Show settings button for ALL categories */}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenCoeffEditor(category);
+                    }}
+                    className="p-1 text-gray-400 hover:text-rose-600 rounded-full hover:bg-rose-100 transition-colors"
+                    title={`Edit ${category.toLowerCase().replace('_', ' ')} coefficients`}
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                        d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+                      ></path>
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth="2"
+                        d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"
+                      ></path>
+                    </svg>
+                  </button>
                   <svg
                     className={`w-5 h-5 transform transition-transform text-gray-500 ${
                       openCategory === category ? 'rotate-180' : ''
@@ -326,6 +336,7 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
           coefficients={coefficients}
           onSave={handleSaveCoefficients}
           onCancel={() => setIsCoeffModalOpen(false)}
+          dynamicCoeffSummary={dynamicCoeffSummary}
         />
       </Modal>
     </div>

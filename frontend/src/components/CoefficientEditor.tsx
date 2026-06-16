@@ -1,831 +1,789 @@
 import React, { useState, useEffect } from 'react';
+import axios from 'axios';
 
 interface CoefficientEditorProps {
   category: string;
   coefficients: any;
   onSave: (coefficients: any) => void;
   onCancel: () => void;
+  dynamicCoeffSummary?: any;
 }
+
+// ============================================================================
+// REUSABLE UI COMPONENTS
+// ============================================================================
+
+interface InputFieldProps {
+  label: string;
+  value: number | string;
+  onChange: (value: any) => void;
+  type?: 'number' | 'text';
+  step?: string;
+  min?: number;
+  max?: number;
+  unit?: string;
+  disabled?: boolean;
+  placeholder?: string;
+  helpText?: string;
+}
+
+const InputField: React.FC<InputFieldProps> = ({
+  label,
+  value,
+  onChange,
+  type = 'number',
+  step = '0.01',
+  min,
+  max,
+  unit,
+  disabled = false,
+  placeholder,
+  helpText
+}) => {
+  return (
+    <div className="grid grid-cols-3 gap-4 items-center">
+      <label className="text-sm font-medium text-gray-700">
+        {label} {unit && <span className="text-gray-500">({unit})</span>}
+      </label>
+      <input
+        type={type}
+        value={value}
+        onChange={(e) => onChange(type === 'number' ? parseFloat(e.target.value) || 0 : e.target.value)}
+        className={`text-sm p-2 border rounded-md ${disabled ? 'bg-gray-100 cursor-not-allowed' : ''}`}
+        step={step}
+        min={min}
+        max={max}
+        disabled={disabled}
+        placeholder={placeholder}
+        onFocus={(e) => e.target.select()}
+      />
+      {helpText ? (
+        <span className="text-xs text-gray-500">{helpText}</span>
+      ) : (
+        <div></div>
+      )}
+    </div>
+  );
+};
+
+interface SelectFieldProps {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+  helpText?: string;
+}
+
+const SelectField: React.FC<SelectFieldProps> = ({ label, value, onChange, options, helpText }) => {
+  return (
+    <div className="grid grid-cols-3 gap-4 items-center">
+      <label className="text-sm font-medium text-gray-700">{label}</label>
+      <select
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="text-sm p-2 border rounded-md"
+      >
+        {options.map((opt) => (
+          <option key={opt.value} value={opt.value}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+      {helpText && <span className="text-xs text-gray-500">{helpText}</span>}
+    </div>
+  );
+};
+
+// ============================================================================
+// DYNAMIC MATERIALS SECTION (Individual Items - NO Aggregation)
+// ============================================================================
+
+interface DynamicMaterialsProps {
+  category: string;
+  dynamicMaterials: any;
+  dynamicCoeffValues: any;
+  setDynamicCoeffValues: (values: any) => void;
+}
+
+const DynamicMaterialsSection: React.FC<DynamicMaterialsProps> = ({
+  category,
+  dynamicMaterials,
+  dynamicCoeffValues,
+  setDynamicCoeffValues
+}) => {
+  if (!dynamicMaterials || !dynamicMaterials.items || dynamicMaterials.items.length === 0) {
+    return null;
+  }
+
+  // Group items by material_key for better organization
+  const groupedItems: { [key: string]: any[] } = {};
+  dynamicMaterials.items.forEach((item: any) => {
+    if (!groupedItems[item.material_key]) {
+      groupedItems[item.material_key] = [];
+    }
+    groupedItems[item.material_key].push(item);
+  });
+
+  const handleBulkApply = (materialKey: string, emissionFactor: number) => {
+    const newValues = { ...dynamicCoeffValues };
+    dynamicMaterials.items.forEach((item: any) => {
+      if (item.material_key === materialKey) {
+        newValues[item.item_id] = emissionFactor;
+      }
+    });
+    setDynamicCoeffValues(newValues);
+  };
+
+  return (
+    <div className="mb-8 p-6 bg-amber-50 border-2 border-amber-300 rounded-lg">
+      <div className="flex items-start mb-4">
+        <svg className="w-6 h-6 text-amber-600 mr-2 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+        </svg>
+        <div>
+          <h4 className="text-lg font-bold text-amber-900">User-Defined Materials</h4>
+          <p className="text-sm text-amber-700 mt-1">
+            The following materials were found in your BOQ but don't have predefined coefficients.
+            Each item is listed individually with its specific quantity.
+          </p>
+          <p className="text-xs text-amber-600 mt-2 font-semibold">
+            {dynamicMaterials.items_needing_input} of {dynamicMaterials.total_items} items need emission factors
+          </p>
+        </div>
+      </div>
+
+      <div className="space-y-6">
+        {Object.entries(groupedItems).map(([materialKey, items]) => {
+          const firstItem = items[0];
+          const groupInfo = dynamicMaterials.grouped_by_material[materialKey];
+
+          return (
+            <div key={materialKey} className="bg-white border-2 border-amber-200 rounded-lg p-4">
+              {/* Material Group Header */}
+              <div className="flex justify-between items-start mb-4 pb-3 border-b border-amber-200">
+                <div>
+                  <h5 className="font-bold text-gray-900 text-lg">{firstItem.material}</h5>
+                  <p className="text-sm text-gray-600 mt-1">
+                    {items.length} item{items.length > 1 ? 's' : ''} • Total: {groupInfo.total_quantity.toFixed(2)} {firstItem.unit}
+                  </p>
+                </div>
+                {groupInfo.has_default && (
+                  <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded font-semibold">
+                    ✓ Defined
+                  </span>
+                )}
+              </div>
+
+              {/* Bulk Apply Section */}
+              {items.length > 1 && (
+                <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded">
+                  <div className="flex items-center gap-3">
+                    <label className="text-sm font-semibold text-blue-900 whitespace-nowrap">
+                      Apply to all {items.length} items:
+                    </label>
+                    <input
+                      type="number"
+                      placeholder={`Emission Factor (${firstItem.emission_factor_unit})`}
+                      className="text-sm p-2 border border-blue-300 rounded flex-1"
+                      step="0.01"
+                      min="0"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          const value = parseFloat((e.target as HTMLInputElement).value);
+                          if (!isNaN(value) && value >= 0) {
+                            handleBulkApply(materialKey, value);
+                          }
+                        }
+                      }}
+                    />
+                    <button
+                      onClick={(e) => {
+                        const input = e.currentTarget.previousElementSibling as HTMLInputElement;
+                        const value = parseFloat(input.value);
+                        if (!isNaN(value) && value >= 0) {
+                          handleBulkApply(materialKey, value);
+                        }
+                      }}
+                      className="bg-blue-600 text-white px-4 py-2 rounded text-sm font-semibold hover:bg-blue-700 transition"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Individual Items */}
+              <div className="space-y-3">
+                {items.map((item: any) => {
+                  const emissionFactor = dynamicCoeffValues[item.item_id] || 0;
+                  const estimatedCarbon = item.quantity * emissionFactor;
+
+                  return (
+                    <div key={item.item_id} className="p-3 bg-gray-50 border border-gray-200 rounded">
+                      <div className="grid grid-cols-12 gap-3 items-center">
+                        {/* Item Details */}
+                        <div className="col-span-5">
+                          <div className="text-sm font-medium text-gray-900">
+                            {item.quantity.toFixed(2)} {item.unit}
+                          </div>
+                          {item.specification && (
+                            <div className="text-xs text-gray-600 mt-1">
+                              Spec: {item.specification}
+                            </div>
+                          )}
+                          {item.grade && (
+                            <div className="text-xs text-gray-600">
+                              Grade: {item.grade}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Emission Factor Input */}
+                        <div className="col-span-4">
+                          <label className="text-xs text-gray-600 block mb-1">
+                            Emission Factor ({item.emission_factor_unit})
+                          </label>
+                          <input
+                            type="number"
+                            value={emissionFactor || ''}
+                            onChange={(e) => {
+                              setDynamicCoeffValues((prev: any) => ({
+                                ...prev,
+                                [item.item_id]: parseFloat(e.target.value) || 0
+                              }));
+                            }}
+                            placeholder="0.00"
+                            className="w-full text-sm p-2 border border-gray-300 rounded"
+                            step="0.01"
+                            min="0"
+                          />
+                        </div>
+
+                        {/* Calculated Carbon */}
+                        <div className="col-span-3">
+                          {emissionFactor > 0 ? (
+                            <div className="text-right">
+                              <div className="text-xs text-gray-600">Estimated Carbon:</div>
+                              <div className="text-sm font-bold text-rose-600">
+                                {estimatedCarbon.toFixed(2)} kg CO₂e
+                              </div>
+                              <div className="text-xs text-gray-500">
+                                ({(estimatedCarbon / 1000).toFixed(3)} tons)
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="text-xs text-gray-400 text-right">
+                              Enter emission factor
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Calculation Formula */}
+              <div className="mt-3 text-xs text-gray-500 bg-gray-50 p-2 rounded border border-gray-200">
+                <strong>Formula:</strong> Carbon (kg CO₂e) = Quantity ({firstItem.unit}) × Emission Factor ({firstItem.emission_factor_unit})
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 text-sm text-amber-700 bg-amber-100 p-3 rounded">
+        <strong>Note:</strong> Click "Save & Recalculate" to update the carbon calculations with your emission factors.
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// CONCRETE EDITOR
+// ============================================================================
+
+interface ConcreteEditorProps {
+  coefficients: any;
+  onUpdate: (coefficients: any) => void;
+}
+
+const ConcreteEditor: React.FC<ConcreteEditorProps> = ({ coefficients, onUpdate }) => {
+  if (!coefficients.Concrete) return null;
+
+  const handleCementitiousTotalChange = (grade: string, newTotal: number) => {
+    const newCoeffs = JSON.parse(JSON.stringify(coefficients));
+    const gradeData = newCoeffs.Concrete[grade];
+
+    gradeData.cementitious_total = newTotal;
+
+    const replacementPct = gradeData.replacement_percentage || 0;
+    const replacementType = gradeData.replacement_type || 'fly_ash';
+
+    const replacementQty = newTotal * (replacementPct / 100.0);
+    const cementQty = newTotal - replacementQty;
+
+    gradeData.cement.value = cementQty;
+
+    if (replacementType === 'fly_ash') {
+      gradeData.fly_ash.value = replacementQty;
+      gradeData.ggbs.value = 0;
+    } else if (replacementType === 'ggbs') {
+      gradeData.ggbs.value = replacementQty;
+      gradeData.fly_ash.value = 0;
+    } else {
+      gradeData.cement.value = newTotal;
+      gradeData.fly_ash.value = 0;
+      gradeData.ggbs.value = 0;
+    }
+
+    onUpdate(newCoeffs);
+  };
+
+  const handleReplacementTypeChange = (grade: string, replacementType: string) => {
+    const newCoeffs = JSON.parse(JSON.stringify(coefficients));
+    const gradeData = newCoeffs.Concrete[grade];
+
+    gradeData.replacement_type = replacementType;
+
+    const cementitousTotal = gradeData.cementitious_total || 0;
+    const replacementPct = gradeData.replacement_percentage || 0;
+
+    const replacementQty = cementitousTotal * (replacementPct / 100.0);
+    const cementQty = cementitousTotal - replacementQty;
+
+    if (replacementType === 'none') {
+      gradeData.cement.value = cementitousTotal;
+      gradeData.fly_ash.value = 0;
+      gradeData.ggbs.value = 0;
+    } else if (replacementType === 'fly_ash') {
+      gradeData.cement.value = cementQty;
+      gradeData.fly_ash.value = replacementQty;
+      gradeData.ggbs.value = 0;
+    } else if (replacementType === 'ggbs') {
+      gradeData.cement.value = cementQty;
+      gradeData.fly_ash.value = 0;
+      gradeData.ggbs.value = replacementQty;
+    }
+
+    onUpdate(newCoeffs);
+  };
+
+  const handleReplacementPercentageChange = (grade: string, percentage: number) => {
+    const newCoeffs = JSON.parse(JSON.stringify(coefficients));
+    const gradeData = newCoeffs.Concrete[grade];
+
+    gradeData.replacement_percentage = percentage;
+
+    const cementitousTotal = gradeData.cementitious_total || 0;
+    const replacementType = gradeData.replacement_type || 'fly_ash';
+
+    const replacementQty = cementitousTotal * (percentage / 100.0);
+    const cementQty = cementitousTotal - replacementQty;
+
+    if (replacementType === 'none') {
+      gradeData.cement.value = cementitousTotal;
+      gradeData.fly_ash.value = 0;
+      gradeData.ggbs.value = 0;
+    } else if (replacementType === 'fly_ash') {
+      gradeData.cement.value = cementQty;
+      gradeData.fly_ash.value = replacementQty;
+      gradeData.ggbs.value = 0;
+    } else if (replacementType === 'ggbs') {
+      gradeData.cement.value = cementQty;
+      gradeData.fly_ash.value = 0;
+      gradeData.ggbs.value = replacementQty;
+    }
+
+    onUpdate(newCoeffs);
+  };
+
+  const handleComponentChange = (grade: string, component: string, field: string, value: any) => {
+    const newCoeffs = JSON.parse(JSON.stringify(coefficients));
+    const gradeData = newCoeffs.Concrete[grade];
+
+    if (field === 'value') {
+      gradeData[component].value = parseFloat(value) || 0;
+    } else if (field === 'emissionFactor') {
+      gradeData[component].emissionFactor = parseFloat(value) || 0;
+    } else if (field === 'source') {
+      gradeData[component].source = value;
+    }
+
+    onUpdate(newCoeffs);
+  };
+
+  return (
+    <div>
+      {Object.keys(coefficients.Concrete).map((grade) => {
+        const gradeData = coefficients.Concrete[grade];
+        const gradeDisplay = grade === 'M25_DEFAULT' ? 'M25 (Default - No Grade Specified)' : grade;
+
+        return (
+          <div key={grade} className="mb-8 p-4 bg-gray-50 rounded-lg">
+            <h5 className="font-semibold text-gray-800 mb-4 text-lg">Grade: {gradeDisplay}</h5>
+
+            {grade === 'M25_DEFAULT' && (
+              <p className="text-xs text-amber-600 mb-3 bg-amber-50 p-2 rounded border border-amber-200">
+                ⚠️ This grade is used for concrete items without a specified grade
+              </p>
+            )}
+
+            {/* Cementitious Material Configuration */}
+            <div className="mb-4 p-3 bg-white rounded border border-gray-200">
+              <h6 className="text-sm font-semibold text-gray-700 mb-3">Cementitious Material</h6>
+
+              <div className="space-y-3">
+                <InputField
+                  label="Total Cementitious Material"
+                  value={gradeData.cementitious_total ?? 0}
+                  onChange={(value) => handleCementitiousTotalChange(grade, value)}
+                  unit="kg/cum"
+                  helpText="Split between cement and replacement"
+                />
+
+                <div className="grid grid-cols-2 gap-4">
+                  <SelectField
+                    label="Replacement Type"
+                    value={gradeData.replacement_type || 'fly_ash'}
+                    onChange={(value) => handleReplacementTypeChange(grade, value)}
+                    options={[
+                      { value: 'none', label: 'No Replacement' },
+                      { value: 'fly_ash', label: 'Fly Ash' },
+                      { value: 'ggbs', label: 'GGBS' }
+                    ]}
+                  />
+                  <InputField
+                    label="Replacement %"
+                    value={gradeData.replacement_percentage ?? 20}
+                    onChange={(value) => handleReplacementPercentageChange(grade, value)}
+                    min={0}
+                    max={100}
+                    disabled={gradeData.replacement_type === 'none'}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Component Details */}
+            <div className="grid grid-cols-5 gap-x-4 pb-2 border-b mb-2 text-xs font-semibold text-gray-500">
+              <div className="col-span-2">Component</div>
+              <div className="text-right">Qty (kg/cum)</div>
+              <div className="text-right">Emission Factor</div>
+              <div className="text-center">Source</div>
+            </div>
+            <div className="space-y-2">
+              {['cement', 'fly_ash', 'ggbs', 'm_sand', 'aggregate', 'admixture'].map((comp) => {
+                const data = gradeData[comp];
+                if (!data) return null;
+
+                const isReplacementActive =
+                  (comp === 'fly_ash' && gradeData.replacement_type === 'fly_ash' && data.value > 0) ||
+                  (comp === 'ggbs' && gradeData.replacement_type === 'ggbs' && data.value > 0);
+
+                const isActive =
+                  comp === 'cement' || comp === 'm_sand' || comp === 'aggregate' || comp === 'admixture' || isReplacementActive;
+
+                const isAutoCalculated = comp === 'cement' || comp === 'fly_ash' || comp === 'ggbs';
+
+                return (
+                  <div key={comp} className={`grid grid-cols-5 gap-x-4 items-center ${!isActive ? 'opacity-40' : ''}`}>
+                    <span className="text-sm text-gray-800 col-span-2 capitalize">{comp.replace('_', ' ')}</span>
+                    <input
+                      type="number"
+                      value={data.value?.toFixed(2) || 0}
+                      disabled={isAutoCalculated}
+                      onChange={(e) => handleComponentChange(grade, comp, 'value', e.target.value)}
+                      className="text-sm p-1 border rounded-md text-right disabled:bg-gray-100 disabled:cursor-not-allowed"
+                      title={isAutoCalculated ? 'Auto-calculated from cementitious settings' : 'Editable'}
+                      step="0.01"
+                    />
+                    <input
+                      type="number"
+                      value={data.emissionFactor || 0}
+                      onChange={(e) => handleComponentChange(grade, comp, 'emissionFactor', e.target.value)}
+                      className="text-sm p-1 border rounded-md text-right"
+                      step="0.001"
+                    />
+                    <input
+                      type="text"
+                      value={data.source || ''}
+                      onChange={(e) => handleComponentChange(grade, comp, 'source', e.target.value)}
+                      className="text-sm p-1 border rounded-md text-center"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+// ============================================================================
+// GENERIC CATEGORY EDITOR (for Masonry, Plastering, Flooring, Steel)
+// ============================================================================
+
+interface GenericCategoryEditorProps {
+  category: string;
+  categoryKey: string;
+  coefficients: any;
+  onUpdate: (coefficients: any) => void;
+}
+
+const GenericCategoryEditor: React.FC<GenericCategoryEditorProps> = ({
+  category,
+  categoryKey,
+  coefficients,
+  onUpdate
+}) => {
+  if (!coefficients[categoryKey]) return null;
+
+  const handleUpdate = (path: string[], value: any) => {
+    const newCoeffs = JSON.parse(JSON.stringify(coefficients));
+    let current = newCoeffs[categoryKey];
+
+    for (let i = 0; i < path.length - 1; i++) {
+      current = current[path[i]];
+    }
+
+    current[path[path.length - 1]] = value;
+    onUpdate(newCoeffs);
+  };
+
+  const renderMaterialSection = (materialKey: string, materialData: any) => {
+    return (
+      <div key={materialKey} className="mb-6 p-4 bg-gray-50 rounded-lg">
+        <h5 className="font-semibold text-gray-800 mb-4 text-lg capitalize">
+          {materialKey.replace(/_/g, ' ')}
+        </h5>
+
+        <div className="space-y-4">
+          {Object.entries(materialData).map(([key, data]: [string, any]) => {
+            // Skip non-editable fields
+            if (key === 'material_data' || key === 'custom_materials') return null;
+
+            // Handle nested objects (density, emissionFactor)
+            if (typeof data === 'object' && data !== null && !Array.isArray(data)) {
+              return (
+                <div key={key} className="space-y-2">
+                  {data.value !== undefined && (
+                    <InputField
+                      label={`${key.replace(/_/g, ' ')} Value`}
+                      value={data.value}
+                      onChange={(value) => handleUpdate([materialKey, key, 'value'], value)}
+                      unit={data.unit}
+                      step="0.01"
+                    />
+                  )}
+                  {data.emissionFactor !== undefined && (
+                    <InputField
+                      label={`${key.replace(/_/g, ' ')} Emission Factor`}
+                      value={data.emissionFactor}
+                      onChange={(value) => handleUpdate([materialKey, key, 'emissionFactor'], value)}
+                      unit={data.unit}
+                      step="0.001"
+                    />
+                  )}
+                  {data.source !== undefined && (
+                    <InputField
+                      label="Source"
+                      value={data.source}
+                      onChange={(value) => handleUpdate([materialKey, key, 'source'], value)}
+                      type="text"
+                    />
+                  )}
+                </div>
+              );
+            }
+
+            // Handle simple fields
+            if (typeof data === 'number') {
+              return (
+                <InputField
+                  key={key}
+                  label={key.replace(/_/g, ' ')}
+                  value={data}
+                  onChange={(value) => handleUpdate([materialKey, key], value)}
+                  step={key.includes('thickness') ? '0.01' : '0.001'}
+                />
+              );
+            }
+
+            if (typeof data === 'string') {
+              return (
+                <InputField
+                  key={key}
+                  label={key.replace(/_/g, ' ')}
+                  value={data}
+                  onChange={(value) => handleUpdate([materialKey, key], value)}
+                  type="text"
+                />
+              );
+            }
+
+            return null;
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      {Object.entries(coefficients[categoryKey]).map(([materialKey, materialData]: [string, any]) => {
+        if (typeof materialData !== 'object' || materialData === null) return null;
+        return renderMaterialSection(materialKey, materialData);
+      })}
+    </div>
+  );
+};
+
+// ============================================================================
+// MAIN COEFFICIENT EDITOR COMPONENT
+// ============================================================================
 
 const CoefficientEditor: React.FC<CoefficientEditorProps> = ({
   category,
   coefficients,
   onSave,
   onCancel,
+  dynamicCoeffSummary,
 }) => {
   const [localCoeffs, setLocalCoeffs] = useState(coefficients);
+  const [dynamicMaterials, setDynamicMaterials] = useState<any>(null);
+  const [dynamicCoeffValues, setDynamicCoeffValues] = useState<any>({});
+  const [saving, setSaving] = useState(false);
 
   // Reset local coefficients when props change
   useEffect(() => {
     setLocalCoeffs(coefficients);
   }, [coefficients]);
 
-  /**
-   * Handle changes to cementitious total quantity
-   * Automatically recalculates cement/replacement split
-   */
-  const handleCementitiousTotalChange = (grade: string, newTotal: number) => {
-    setLocalCoeffs((prev: any) => {
-      const newCoeffs = JSON.parse(JSON.stringify(prev));
-      const gradeData = newCoeffs.Concrete[grade];
+  // Fetch dynamic materials for this category
+  useEffect(() => {
+    const fetchDynamicMaterials = async () => {
+      if (!category) return;
 
-      gradeData.cementitious_total = newTotal;
+      try {
+        const response = await axios.get(
+          `http://127.0.0.1:5000/api/carbon/dynamic-coefficients/${category}`
+        );
+        console.log('Dynamic materials for', category, response.data);
+        setDynamicMaterials(response.data.data);
 
-      // Recalculate split based on existing replacement settings
-      const replacementPct = gradeData.replacement_percentage || 0;
-      const replacementType = gradeData.replacement_type || 'fly_ash';
-
-      const replacementQty = newTotal * (replacementPct / 100.0);
-      const cementQty = newTotal - replacementQty;
-
-      gradeData.cement.value = cementQty;
-
-      if (replacementType === 'fly_ash') {
-        gradeData.fly_ash.value = replacementQty;
-        gradeData.ggbs.value = 0;
-      } else if (replacementType === 'ggbs') {
-        gradeData.ggbs.value = replacementQty;
-        gradeData.fly_ash.value = 0;
-      } else {
-        // No replacement
-        gradeData.cement.value = newTotal;
-        gradeData.fly_ash.value = 0;
-        gradeData.ggbs.value = 0;
+        // Initialize dynamic coeff values from existing user inputs
+        const initialValues: any = {};
+        response.data.data.items.forEach((item: any) => {
+          initialValues[item.item_id] = item.emission_factor;
+        });
+        setDynamicCoeffValues(initialValues);
+      } catch (error) {
+        console.error('Error fetching dynamic materials:', error);
       }
+    };
 
-      return newCoeffs;
-    });
-  };
+    fetchDynamicMaterials();
+  }, [category]);
 
-  /**
-   * Handle replacement type change
-   * Auto-updates quantities based on percentage
-   */
-  const handleReplacementTypeChange = (grade: string, replacementType: string) => {
-    setLocalCoeffs((prev: any) => {
-      const newCoeffs = JSON.parse(JSON.stringify(prev));
-      const gradeData = newCoeffs.Concrete[grade];
-
-      gradeData.replacement_type = replacementType;
-
-      const cementitousTotal = gradeData.cementitious_total || 0;
-      const replacementPct = gradeData.replacement_percentage || 0;
-
-      const replacementQty = cementitousTotal * (replacementPct / 100.0);
-      const cementQty = cementitousTotal - replacementQty;
-
-      if (replacementType === 'none') {
-        gradeData.cement.value = cementitousTotal;
-        gradeData.fly_ash.value = 0;
-        gradeData.ggbs.value = 0;
-      } else if (replacementType === 'fly_ash') {
-        gradeData.cement.value = cementQty;
-        gradeData.fly_ash.value = replacementQty;
-        gradeData.ggbs.value = 0;
-      } else if (replacementType === 'ggbs') {
-        gradeData.cement.value = cementQty;
-        gradeData.fly_ash.value = 0;
-        gradeData.ggbs.value = replacementQty;
-      }
-
-      return newCoeffs;
-    });
-  };
-
-  /**
-   * Handle replacement percentage change
-   * Auto-updates quantities based on type
-   */
-  const handleReplacementPercentageChange = (grade: string, percentage: number) => {
-    setLocalCoeffs((prev: any) => {
-      const newCoeffs = JSON.parse(JSON.stringify(prev));
-      const gradeData = newCoeffs.Concrete[grade];
-
-      gradeData.replacement_percentage = percentage;
-
-      const cementitousTotal = gradeData.cementitious_total || 0;
-      const replacementType = gradeData.replacement_type || 'fly_ash';
-
-      const replacementQty = cementitousTotal * (percentage / 100.0);
-      const cementQty = cementitousTotal - replacementQty;
-
-      if (replacementType === 'none') {
-        gradeData.cement.value = cementitousTotal;
-        gradeData.fly_ash.value = 0;
-        gradeData.ggbs.value = 0;
-      } else if (replacementType === 'fly_ash') {
-        gradeData.cement.value = cementQty;
-        gradeData.fly_ash.value = replacementQty;
-        gradeData.ggbs.value = 0;
-      } else if (replacementType === 'ggbs') {
-        gradeData.cement.value = cementQty;
-        gradeData.fly_ash.value = 0;
-        gradeData.ggbs.value = replacementQty;
-      }
-
-      return newCoeffs;
-    });
-  };
-
-  /**
-   * Handle component value changes (sand, aggregate, admixture, emission factors)
-   */
-  const handleComponentChange = (
-    grade: string,
-    component: string,
-    field: 'value' | 'emissionFactor' | 'source',
-    newValue: any
-  ) => {
-    setLocalCoeffs((prev: any) => {
-      const newCoeffs = JSON.parse(JSON.stringify(prev));
-
-      if (category === 'STRUCTURE_CONCRETE') {
-        const gradeData = newCoeffs.Concrete[grade];
-
-        if (field === 'value') {
-          gradeData[component].value = parseFloat(newValue) || 0;
-        } else if (field === 'emissionFactor') {
-          gradeData[component].emissionFactor = parseFloat(newValue) || 0;
-        } else if (field === 'source') {
-          gradeData[component].source = newValue;
+  const handleSaveDynamicCoefficients = async () => {
+    try {
+      await axios.post(
+        `http://127.0.0.1:5000/api/carbon/dynamic-coefficients/${category}`,
+        {
+          coefficients: dynamicCoeffValues
         }
+      );
+      console.log('Dynamic coefficients saved successfully');
+    } catch (error) {
+      console.error('Error saving dynamic coefficients:', error);
+      throw error;
+    }
+  };
+
+  const handleSaveAll = async () => {
+    try {
+      setSaving(true);
+
+      // Save dynamic coefficients first (if any)
+      if (dynamicMaterials && dynamicMaterials.items && dynamicMaterials.items.length > 0) {
+        await handleSaveDynamicCoefficients();
       }
 
-      return newCoeffs;
-    });
+      // Then save regular coefficients
+      await onSave(localCoeffs);
+
+      setSaving(false);
+    } catch (error) {
+      console.error('Error saving coefficients:', error);
+      alert('Failed to save coefficients. Please try again.');
+      setSaving(false);
+    }
+  };
+
+  // Map category to appropriate editor
+  const renderEditor = () => {
+    switch (category) {
+      case 'STRUCTURE_CONCRETE':
+        return <ConcreteEditor coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      case 'MASONRY_WALL':
+        return <GenericCategoryEditor category="Masonry" categoryKey="Masonry" coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      case 'PLASTERING_WORK':
+        return <GenericCategoryEditor category="Plastering" categoryKey="Plastering" coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      case 'FLOORING_TILE':
+        return <GenericCategoryEditor category="Flooring" categoryKey="Flooring" coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      case 'REINFORCEMENT_STEEL':
+        return <GenericCategoryEditor category="Steel" categoryKey="Reinforcement_Steel" coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      case 'STEEL_WORKS':
+        return <GenericCategoryEditor category="Steel Works" categoryKey="Steel_Works" coefficients={localCoeffs} onUpdate={setLocalCoeffs} />;
+
+      default:
+        return (
+          <div className="text-center text-gray-500 py-8">
+            <p>No predefined coefficients for this category yet.</p>
+            <p className="text-sm mt-2">User-defined materials will appear above if any are found.</p>
+          </div>
+        );
+    }
   };
 
   return (
     <div>
+      {/* Dynamic Materials Section (Individual Items - NO Aggregation) */}
+      <DynamicMaterialsSection
+        category={category}
+        dynamicMaterials={dynamicMaterials}
+        dynamicCoeffValues={dynamicCoeffValues}
+        setDynamicCoeffValues={setDynamicCoeffValues}
+      />
+
+      {/* Predefined Coefficients Editor */}
       <div className="space-y-6">
-        {category === 'STRUCTURE_CONCRETE' && localCoeffs.Concrete && (
-          <div>
-            {Object.keys(localCoeffs.Concrete).map((grade) => {
-              const gradeData = localCoeffs.Concrete[grade];
-              const gradeDisplay = grade === 'M25_DEFAULT' ? 'M25 (Default - No Grade Specified)' : grade;
-
-              return (
-                <div key={grade} className="mb-8 p-4 bg-gray-50 rounded-lg">
-                  <h5 className="font-semibold text-gray-800 mb-4 text-lg">Grade: {gradeDisplay}</h5>
-
-                  {grade === 'M25_DEFAULT' && (
-                    <p className="text-xs text-amber-600 mb-3 bg-amber-50 p-2 rounded border border-amber-200">
-                      ⚠️ This grade is used for concrete items without a specified grade
-                    </p>
-                  )}
-
-                  {/* Cementitious Material Configuration */}
-                  <div className="mb-4 p-3 bg-white rounded border border-gray-200">
-                    <h6 className="text-sm font-semibold text-gray-700 mb-3">Cementitious Material</h6>
-
-                    {/* Total Cementitious - Now Editable */}
-                    <div className="mb-3">
-                      <label className="text-xs text-gray-600 mb-1 block">
-                        Total Cementitious Material (kg/cum)
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.1"
-                        value={gradeData.cementitious_total ?? 0}
-                        onChange={(e) => {
-                          const value = e.target.value;
-                          const numValue = value === '' ? 0 : parseFloat(value);
-                          handleCementitiousTotalChange(grade, isNaN(numValue) ? 0 : numValue);
-                        }}
-                        className="w-full p-2 border rounded-md text-sm"
-                        onFocus={(e) => e.target.select()}
-                      />
-                      <p className="text-xs text-gray-500 mt-1">
-                        Will be split between cement and replacement material
-                      </p>
-                    </div>
-
-                    {/* Cement Replacement Configuration */}
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <label className="text-xs text-gray-600 mb-1 block">Replacement Type</label>
-                        <select
-                          value={gradeData.replacement_type || 'fly_ash'}
-                          onChange={(e) => handleReplacementTypeChange(grade, e.target.value)}
-                          className="w-full p-2 border rounded-md text-sm"
-                        >
-                          <option value="none">No Replacement</option>
-                          <option value="fly_ash">Fly Ash</option>
-                          <option value="ggbs">GGBS</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="text-xs text-gray-600 mb-1 block">
-                          Replacement % (of cementitious)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="1"
-                          value={gradeData.replacement_percentage ?? 20}
-                          onChange={(e) => {
-                            const value = e.target.value;
-                            // Allow empty string for editing, convert to 0 when parsing
-                            const numValue = value === '' ? 0 : parseFloat(value);
-                            handleReplacementPercentageChange(grade, isNaN(numValue) ? 0 : numValue);
-                          }}
-                          className="w-full p-2 border rounded-md text-sm"
-                          disabled={gradeData.replacement_type === 'none'}
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Component Details - All Editable */}
-                  <div className="grid grid-cols-5 gap-x-4 pb-2 border-b mb-2">
-                    <label className="text-xs font-semibold text-gray-500 col-span-2">Component</label>
-                    <label className="text-xs font-semibold text-gray-500 text-right">
-                      Qty (kg/cum)
-                    </label>
-                    <label className="text-xs font-semibold text-gray-500 text-right">
-                      Emission Factor
-                    </label>
-                    <label className="text-xs font-semibold text-gray-500 text-center">Source</label>
-                  </div>
-                  <div className="space-y-2">
-                    {['cement', 'fly_ash', 'ggbs', 'm_sand', 'aggregate', 'admixture'].map((comp) => {
-                      const data = gradeData[comp];
-                      if (!data) return null;
-
-                      const isReplacementActive =
-                        (comp === 'fly_ash' &&
-                          gradeData.replacement_type === 'fly_ash' &&
-                          data.value > 0) ||
-                        (comp === 'ggbs' && gradeData.replacement_type === 'ggbs' && data.value > 0);
-
-                      const isActive =
-                        comp === 'cement' ||
-                        comp === 'm_sand' ||
-                        comp === 'aggregate' ||
-                        comp === 'admixture' ||
-                        isReplacementActive;
-
-                      const isAutoCalculated = comp === 'cement' || comp === 'fly_ash' || comp === 'ggbs';
-
-                      return (
-                        <div
-                          key={comp}
-                          className={`grid grid-cols-5 gap-x-4 items-center ${
-                            !isActive ? 'opacity-40' : ''
-                          }`}
-                        >
-                          <span className="text-sm text-gray-800 col-span-2 capitalize">
-                            {comp.replace('_', ' ')}
-                          </span>
-                          <input
-                            type="number"
-                            value={data.value?.toFixed(2) || 0}
-                            disabled={isAutoCalculated}
-                            onChange={(e) => handleComponentChange(grade, comp, 'value', e.target.value)}
-                            className="text-sm p-1 border rounded-md text-right disabled:bg-gray-100 disabled:cursor-not-allowed"
-                            title={
-                              isAutoCalculated ? 'Auto-calculated from cementitious settings' : 'Editable'
-                            }
-                            step="0.01"
-                          />
-                          <input
-                            type="number"
-                            value={data.emissionFactor || 0}
-                            onChange={(e) =>
-                              handleComponentChange(grade, comp, 'emissionFactor', e.target.value)
-                            }
-                            className="text-sm p-1 border rounded-md text-right"
-                            step="0.001"
-                          />
-                          <input
-                            type="text"
-                            value={data.source || ''}
-                            onChange={(e) => handleComponentChange(grade, comp, 'source', e.target.value)}
-                            className="text-sm p-1 border rounded-md text-center"
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {category === 'MASONRY_WALL' && localCoeffs.Masonry && (
-          <div>
-            {Object.entries(localCoeffs.Masonry).map(([blockType, blockData]: [string, any]) => (
-              <div key={blockType} className="mb-6 p-4 bg-gray-50 rounded-lg">
-                <h5 className="font-semibold text-gray-800 mb-4 text-lg capitalize">
-                  {blockType.replace('_', ' ')}
-                </h5>
-
-                {/* Editable Parameters */}
-                <div className="space-y-4">
-                  {/* Density */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Density ({blockData.density?.unit || 'kg/m3'})
-                    </label>
-                    <input
-                      type="number"
-                      value={blockData.density?.value || 2200}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Masonry[blockType].density.value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="10"
-                    />
-                    <input
-                      type="text"
-                      value={blockData.density?.source || 'EDGE'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Masonry[blockType].density.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-
-                  {/* Emission Factor */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Emission Factor ({blockData.emissionFactor?.unit || 'kg CO₂e/kg'})
-                    </label>
-                    <input
-                      type="number"
-                      value={blockData.emissionFactor?.value || 0.16}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Masonry[blockType].emissionFactor.value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.01"
-                    />
-                    <input
-                      type="text"
-                      value={blockData.emissionFactor?.source || 'IFC'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Masonry[blockType].emissionFactor.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-
-                  {/* Thickness */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Thickness (m)
-                    </label>
-                    <input
-                      type="number"
-                      value={blockData.default_thickness || 0.1}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Masonry[blockType].default_thickness = parseFloat(e.target.value) || 0.1;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.01"
-                    />
-                    <span className="text-xs text-gray-500">
-                      Auto-extracted from specification or uses this default
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {category === 'PLASTERING_WORK' && localCoeffs.Plastering && (
-          <div>
-            {Object.entries(localCoeffs.Plastering).map(([plasterType, plasterData]: [string, any]) => (
-              <div key={plasterType} className="mb-6 p-4 bg-gray-50 rounded-lg">
-                <h5 className="font-semibold text-gray-800 mb-4 text-lg capitalize">
-                  {plasterType.replace('_', ' ')}
-                </h5>
-
-                {/* Editable Parameters */}
-                <div className="space-y-4">
-                  {/* Cement Emission Factor */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Cement Emission Factor ({plasterData.cement?.unit || 'kg CO₂e/kg'})
-                    </label>
-                    <input
-                      type="number"
-                      value={plasterData.cement?.emissionFactor || 0.82}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].cement.emissionFactor = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.01"
-                    />
-                    <input
-                      type="text"
-                      value={plasterData.cement?.source || 'IFC'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].cement.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-
-                  {/* Sand Emission Factor */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Sand Emission Factor ({plasterData.sand?.unit || 'kg CO₂e/kg'})
-                    </label>
-                    <input
-                      type="number"
-                      value={plasterData.sand?.emissionFactor || 0.005}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].sand.emissionFactor = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.001"
-                    />
-                    <input
-                      type="text"
-                      value={plasterData.sand?.source || 'IFC'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].sand.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-
-                  {/* Thickness */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Thickness (mm)
-                    </label>
-                    <input
-                      type="number"
-                      value={plasterData.default_thickness_mm || 12}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].default_thickness_mm = parseInt(e.target.value) || 12;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="1"
-                    />
-                    <span className="text-xs text-gray-500">
-                      Auto-extracted from specification or uses this default
-                    </span>
-                  </div>
-
-                  {/* Mix Ratio */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Mix Ratio
-                    </label>
-                    <select
-                      value={plasterData.default_mix_ratio || '1:6'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Plastering[plasterType].default_mix_ratio = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                    >
-                      <option value="1:4">1:4</option>
-                      <option value="1:6">1:6</option>
-                    </select>
-                    <span className="text-xs text-gray-500">
-                      Auto-extracted from grade or uses this default
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {category === 'FLOORING_TILE' && localCoeffs.Flooring && (
-          <div>
-            {/* Default RMT Width */}
-            <div className="mb-6 p-4 bg-blue-50 rounded-lg border border-blue-200">
-              <h5 className="font-semibold text-blue-800 mb-3 text-base">RMT to SQM Conversion</h5>
-              <div className="grid grid-cols-3 gap-4 items-center">
-                <label className="text-sm font-medium text-gray-700">
-                  Default Width (m)
-                </label>
-                <input
-                  type="number"
-                  value={localCoeffs.Flooring.default_rmt_width || 0.1}
-                  onChange={(e) => {
-                    const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                    newCoeffs.Flooring.default_rmt_width = parseFloat(e.target.value) || 0.1;
-                    setLocalCoeffs(newCoeffs);
-                  }}
-                  className="text-sm p-2 border rounded-md"
-                  step="0.01"
-                />
-                <span className="text-xs text-gray-500">
-                  Used to convert RMT to sqm: RMT × Width = sqm
-                </span>
-              </div>
-            </div>
-
-            {/* Vitrified Tiles */}
-            {localCoeffs.Flooring.vitrified_tiles && (
-              <div className="mb-6 p-4 bg-gray-50 rounded-lg">
-                <h5 className="font-semibold text-gray-800 mb-4 text-lg">Vitrified Tiles</h5>
-                <div className="space-y-4">
-                  {/* Density */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Density ({localCoeffs.Flooring.vitrified_tiles.density?.unit || 'kg/m2'})
-                    </label>
-                    <input
-                      type="number"
-                      value={localCoeffs.Flooring.vitrified_tiles.density?.value || 24}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.vitrified_tiles.density.value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.1"
-                    />
-                    <input
-                      type="text"
-                      value={localCoeffs.Flooring.vitrified_tiles.density?.source || 'EDGE'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.vitrified_tiles.density.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-
-                  {/* Emission Factor */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Emission Factor ({localCoeffs.Flooring.vitrified_tiles.emissionFactor?.unit || 'kg CO₂e/kg'})
-                    </label>
-                    <input
-                      type="number"
-                      value={localCoeffs.Flooring.vitrified_tiles.emissionFactor?.value || 0.68}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.vitrified_tiles.emissionFactor.value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.01"
-                    />
-                    <input
-                      type="text"
-                      value={localCoeffs.Flooring.vitrified_tiles.emissionFactor?.source || 'EDGE'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.vitrified_tiles.emissionFactor.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Granite */}
-            {localCoeffs.Flooring.granite && (
-              <div className="mb-6 p-4 bg-gray-50 rounded-lg">
-                <h5 className="font-semibold text-gray-800 mb-4 text-lg">Granite</h5>
-                <div className="space-y-4">
-                  {/* Emission Factor */}
-                  <div className="grid grid-cols-3 gap-4 items-center">
-                    <label className="text-sm font-medium text-gray-700">
-                      Emission Factor ({localCoeffs.Flooring.granite.emissionFactor?.unit || 'kg CO₂e/m2'})
-                    </label>
-                    <input
-                      type="number"
-                      value={localCoeffs.Flooring.granite.emissionFactor?.value || 24}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.granite.emissionFactor.value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      step="0.1"
-                    />
-                    <input
-                      type="text"
-                      value={localCoeffs.Flooring.granite.emissionFactor?.source || 'American EPD'}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Flooring.granite.emissionFactor.source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="text-sm p-2 border rounded-md"
-                      placeholder="Source"
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {category === 'Finishing' && localCoeffs.Finishing && (
-          <div className="space-y-3">
-            {Object.entries(localCoeffs.Finishing).map(([key, data]: [string, any]) => (
-              <div key={key}>
-                <label className="text-sm font-medium text-gray-600 mb-1 block">
-                  {key} ({data.unit})
-                </label>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <input
-                      type="number"
-                      value={data.value}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Finishing[key].value = parseFloat(e.target.value) || 0;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="w-full text-sm p-1 border rounded-md"
-                    />
-                  </div>
-                  <div>
-                    <input
-                      type="text"
-                      value={data.source}
-                      onChange={(e) => {
-                        const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                        newCoeffs.Finishing[key].source = e.target.value;
-                        setLocalCoeffs(newCoeffs);
-                      }}
-                      className="w-full text-sm p-1 border rounded-md"
-                    />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {category === 'REINFORCEMENT_STEEL' && localCoeffs.Reinforcement_Steel && (
-          <div>
-            <div className="grid grid-cols-4 gap-x-4 pb-2 border-b mb-2">
-              <label className="text-xs font-semibold text-gray-500 col-span-2">Material</label>
-              <label className="text-xs font-semibold text-gray-500 text-right">Emission Factor</label>
-              <label className="text-xs font-semibold text-gray-500 text-center">Source</label>
-            </div>
-            <div className="space-y-2">
-              {Object.entries(localCoeffs.Reinforcement_Steel).map(([component, data]: [string, any]) => (
-                <div key={component} className="grid grid-cols-4 gap-x-4 items-center">
-                  <span className="text-sm text-gray-800 col-span-2 capitalize">
-                    {component.replace('_', ' ')}
-                  </span>
-                  <input
-                    type="number"
-                    value={data.emissionFactor || 0}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Reinforcement_Steel[component].emissionFactor = parseFloat(e.target.value) || 0;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-right"
-                    step="0.1"
-                  />
-                  <input
-                    type="text"
-                    value={data.source || ''}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Reinforcement_Steel[component].source = e.target.value;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-center"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {category === 'STEEL_WORKS' && localCoeffs.Steel_Works && (
-          <div>
-            <div className="grid grid-cols-4 gap-x-4 pb-2 border-b mb-2">
-              <label className="text-xs font-semibold text-gray-500 col-span-2">Material</label>
-              <label className="text-xs font-semibold text-gray-500 text-right">Emission Factor</label>
-              <label className="text-xs font-semibold text-gray-500 text-center">Source</label>
-            </div>
-            <div className="space-y-2">
-              {Object.entries(localCoeffs.Steel_Works).map(([component, data]: [string, any]) => (
-                <div key={component} className="grid grid-cols-4 gap-x-4 items-center">
-                  <span className="text-sm text-gray-800 col-span-2 capitalize">
-                    {component.replace('_', ' ')}
-                  </span>
-                  <input
-                    type="number"
-                    value={data.emissionFactor || 0}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Steel_Works[component].emissionFactor = parseFloat(e.target.value) || 0;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-right"
-                    step="0.1"
-                  />
-                  <input
-                    type="text"
-                    value={data.source || ''}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Steel_Works[component].source = e.target.value;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-center"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {category === 'Other' && localCoeffs.Other && (
-          <div>
-            <div className="grid grid-cols-4 gap-x-4 pb-2 border-b mb-2">
-              <label className="text-xs font-semibold text-gray-500 col-span-2">Material</label>
-              <label className="text-xs font-semibold text-gray-500 text-right">Emission Factor</label>
-              <label className="text-xs font-semibold text-gray-500 text-center">Source</label>
-            </div>
-            <div className="space-y-2">
-              {Object.entries(localCoeffs.Other).map(([material, data]: [string, any]) => (
-                <div key={material} className="grid grid-cols-4 gap-x-4 items-center">
-                  <span className="text-sm text-gray-800 col-span-2">
-                    {material} ({data.unit})
-                  </span>
-                  <input
-                    type="number"
-                    value={data.value}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Other[material].value = parseFloat(e.target.value) || 0;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-right"
-                  />
-                  <input
-                    type="text"
-                    value={data.source}
-                    onChange={(e) => {
-                      const newCoeffs = JSON.parse(JSON.stringify(localCoeffs));
-                      newCoeffs.Other[material].source = e.target.value;
-                      setLocalCoeffs(newCoeffs);
-                    }}
-                    className="text-sm p-1 border rounded-md text-center"
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+        {renderEditor()}
       </div>
 
-      <div className="mt-8 flex justify-end space-x-4">
+      {/* Action Buttons */}
+      <div className="mt-8 flex justify-end space-x-4 pt-4 border-t border-gray-200">
         <button
           onClick={onCancel}
           className="bg-white text-gray-700 font-semibold py-2 px-6 rounded-lg border border-gray-300 hover:bg-gray-50 transition"
+          disabled={saving}
         >
           Cancel
         </button>
         <button
-          onClick={() => onSave(localCoeffs)}
-          className="bg-rose-500 text-white font-semibold py-2 px-6 rounded-lg hover:bg-rose-600 transition shadow-sm"
+          onClick={handleSaveAll}
+          className="bg-rose-500 text-white font-semibold py-2 px-6 rounded-lg hover:bg-rose-600 transition shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={saving}
         >
-          Save
+          {saving ? 'Saving...' : 'Save & Recalculate'}
         </button>
       </div>
     </div>
