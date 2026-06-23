@@ -103,7 +103,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
 
   const materialOptions = getAllMaterialOptions();
 
-  const handleCellChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>, itemId: string, field: keyof ExtractedItem) => {
+  const handleCellChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>, itemId: number, field: keyof ExtractedItem) => {
     const value = e.target.value;
     
     // Update sheets data structure
@@ -145,7 +145,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
     
     // Auto-size columns
     const colWidths = Object.keys(exportData[0] || {}).map(key => ({
-      wch: Math.max(key.length, ...exportData.map(row => String(row[key] || '').length))
+      wch: Math.max(key.length, ...exportData.map(row => String((row as any)[key] || '').length))
     }));
     ws['!cols'] = colWidths;
     
@@ -220,7 +220,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
                       Worksheet: {sheet.name}
                     </td>
                   </tr>
-                  {sheet.items.map((row, rowIndex) => (
+                  {sheet.items.map((row) => (
                     <tr key={row.id} className="hover:bg-gray-50">
                       <td className="px-4 py-4 whitespace-nowrap">
                         <select 

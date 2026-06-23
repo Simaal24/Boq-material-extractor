@@ -13,20 +13,20 @@ from typing import List, Dict, Tuple
 
 # Imports from our new engine modules
 from .data_structures import ExtractedLineItem, VerifiedHeader
-from .prompts import format_stage3_prompt
-from .gemini_client import generate_content
+from .prompts import format_stage3_prompt, format_stage3_dynamic
+from .gemini_client import generate_content, get_client
 from .patterns import (
     is_location_only_line,
     LOCATION_MAPPING,
     STRUCTURED_MATERIAL_RULES,
-    BOQ_CATEGORIES
 )
 from .material_standardizer import MaterialStandardizer
+from .taxonomy import TAXONOMY
 
 logger = logging.getLogger(__name__)
 
-# Valid category names
-VALID_CATEGORIES = set(BOQ_CATEGORIES.keys())
+# Valid category slugs (lowercase)
+VALID_CATEGORIES = set(TAXONOMY.keys())
 
 class Stage3EnhancedContextInheritance:
     """🔧 FIXED: Enhanced context inheritance with location-only detection and grade preservation"""
@@ -197,25 +197,31 @@ class Stage3EnhancedContextInheritance:
 
         if len(chunk_items) <= OPTIMAL_BATCH_SIZE:
             return await self._process_batch_with_enhanced_inheritance(chunk_info, verified_header, chunk_items, batch_num=1, total_batches=1)
-        else:
-            logger.info(f"🔧 ENHANCED INHERITANCE: Chunk {chunk_info['chunk_id']} has {len(chunk_items)} items - breaking into internal batches of {OPTIMAL_BATCH_SIZE}")
 
-            all_extracted_items = []
-            total_batches = (len(chunk_items) + OPTIMAL_BATCH_SIZE - 1) // OPTIMAL_BATCH_SIZE
+        # Multiple sub-batches: fire in parallel — they share the same header context so order doesn't matter
+        batches = [chunk_items[i:i + OPTIMAL_BATCH_SIZE] for i in range(0, len(chunk_items), OPTIMAL_BATCH_SIZE)]
+        total_batches = len(batches)
+        logger.info(f"🔧 ENHANCED INHERITANCE: Chunk {chunk_info['chunk_id']} has {len(chunk_items)} items - firing {total_batches} sub-batches in PARALLEL")
 
-            for i in range(0, len(chunk_items), OPTIMAL_BATCH_SIZE):
-                batch = chunk_items[i:i + OPTIMAL_BATCH_SIZE]
-                batch_num = (i // OPTIMAL_BATCH_SIZE) + 1
+        tasks = [
+            self._process_batch_with_enhanced_inheritance(chunk_info, verified_header, batch, batch_num + 1, total_batches)
+            for batch_num, batch in enumerate(batches)
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
 
-                logger.info(f"🔧 Processing enhanced inheritance batch {batch_num}/{total_batches} ({len(batch)} items)")
-
-                batch_results = await self._process_batch_with_enhanced_inheritance(
-                    chunk_info, verified_header, batch, batch_num, total_batches
+        all_extracted_items = []
+        for i, result in enumerate(results):
+            if isinstance(result, Exception):
+                logger.error(f"🔧 Sub-batch {i + 1} raised exception: {result} — falling back to inheritance")
+                fallback = self._create_enhanced_inheritance_fallback(
+                    chunk_info, verified_header, batches[i], f"Exception: {result}"
                 )
-                all_extracted_items.extend(batch_results)
+                all_extracted_items.extend(fallback)
+            else:
+                all_extracted_items.extend(result)
 
-            logger.info(f"🔧 ENHANCED INHERITANCE: Completed {total_batches} internal batches for chunk {chunk_info['chunk_id']}")
-            return all_extracted_items
+        logger.info(f"🔧 ENHANCED INHERITANCE: Completed {total_batches} parallel sub-batches for chunk {chunk_info['chunk_id']}, {len(all_extracted_items)} items")
+        return all_extracted_items
 
     async def _process_batch_with_enhanced_inheritance(self, chunk_info: Dict, verified_header: VerifiedHeader, batch_items: List[Tuple], batch_num: int, total_batches: int) -> List[ExtractedLineItem]:
         """🔧 FIXED: Process batch with enhanced context inheritance rules"""
@@ -295,16 +301,24 @@ class Stage3EnhancedContextInheritance:
         header_specs_text = ", ".join([f"{k}: {v}" for k, v in header_specs.items()]) if header_specs else "No specific specifications"
 
 
-        # Use our centralized prompt formatting
-        final_prompt = format_stage3_prompt(
-            verified_category=verified_header.verified_category,
-            verified_material=verified_header.verified_material,
-            header_specifications=header_specs_text,
-            items_text=items_text
-        )
-        
-        # Use our new central API client
-        extraction_data = await generate_content(final_prompt)
+        client = get_client()
+        if client and client.has_stage3_cache:
+            # Cache active: send only header context + items (~150 tokens vs ~1100)
+            final_prompt = format_stage3_dynamic(
+                verified_category=verified_header.verified_category,
+                verified_material=verified_header.verified_material,
+                header_specifications=header_specs_text,
+                items_text=items_text
+            )
+            extraction_data = await client.generate_stage3(final_prompt)
+        else:
+            final_prompt = format_stage3_prompt(
+                verified_category=verified_header.verified_category,
+                verified_material=verified_header.verified_material,
+                header_specifications=header_specs_text,
+                items_text=items_text
+            )
+            extraction_data = await generate_content(final_prompt)
         self.api_calls += 1
 
         if extraction_data is None:
@@ -366,10 +380,10 @@ class Stage3EnhancedContextInheritance:
                     final_material = item_data.get('final_material', verified_header.verified_material)
 
                     # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
-                    if final_category and final_category.upper() not in VALID_CATEGORIES:
-                        logger.warning(f"⚠️ AI generated invalid category '{final_category}' at row {row_idx} - forcing to OTHERS")
+                    if final_category and final_category.lower() not in VALID_CATEGORIES:
+                        logger.warning(f"⚠️ AI generated invalid category '{final_category}' at row {row_idx} - forcing to other")
                         logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
-                        final_category = "OTHERS"
+                        final_category = "other"
 
                     # 🔧 MATERIAL STANDARDIZATION: Apply standardization rules for carbon analysis
                     standardized_material, standardized_grade, standardized_dimension = self.standardizer.standardize_material_entry(
@@ -389,10 +403,9 @@ class Stage3EnhancedContextInheritance:
                     logger.debug(f"🔧 Standardized unit for row {row_idx}: '{unit}'")
 
                     # Clear technical specs for categories that don't need them OR if it contains invalid values
-                    category_upper = final_category.upper() if final_category else ""
-                    should_clear_specs = any(keyword in category_upper for keyword in [
-                        "EXCAVATION", "EARTHWORK", "REINFORCEMENT", "FORMWORK", "SHUTTERING"
-                    ])
+                    should_clear_specs = (final_category or "").lower() in [
+                        "site_earthwork", "rebar", "formwork", "other"
+                    ]
 
                     # Also clear if technical specs contain invalid values
                     if ai_tech_specs and isinstance(ai_tech_specs, str):
@@ -504,10 +517,9 @@ class Stage3EnhancedContextInheritance:
                 logger.debug(f"🔧 Standardized unit for fallback row {row_idx}: '{unit}'")
 
                 # Clear technical specs for categories that don't need them OR if it contains invalid values
-                category_upper = category.upper() if category else ""
-                should_clear_specs = any(keyword in category_upper for keyword in [
-                    "EXCAVATION", "EARTHWORK", "REINFORCEMENT", "FORMWORK", "SHUTTERING"
-                ])
+                should_clear_specs = (category or "").lower() in [
+                    "site_earthwork", "rebar", "formwork", "other"
+                ]
 
                 # Also clear if technical specs contain invalid values
                 if tech_specs and isinstance(tech_specs, str):

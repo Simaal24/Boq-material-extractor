@@ -13,14 +13,14 @@ from typing import List, Dict
 
 # Imports from our new engine modules
 from .data_structures import VerifiedHeader
-from .prompts import format_stage2_prompt
-from .gemini_client import generate_content
-from .patterns import BOQ_CATEGORIES
+from .prompts import format_stage2_prompt, format_stage2_dynamic, STAGE2_SYSTEM_INSTRUCTION
+from .gemini_client import generate_content, get_client
+from .taxonomy import TAXONOMY
 
 logger = logging.getLogger(__name__)
 
-# Valid category names
-VALID_CATEGORIES = set(BOQ_CATEGORIES.keys())
+# Valid category slugs (lowercase)
+VALID_CATEGORIES = set(TAXONOMY.keys())
 
 class Stage2EnhancedHeaderVerifier:
     """🔧 AI header verification with explicit activity priority examples"""
@@ -37,14 +37,17 @@ class Stage2EnhancedHeaderVerifier:
             for j, h in enumerate(batch, 1)
         ])
         
-        # Use our centralized prompt formatting
-        final_prompt = format_stage2_prompt(headers_text)
-        
         logger.info(f"🚀 Processing header batch {batch_num}/{total_batches} with activity priority")
-        
-        # Use our new central API client to get the AI response
-        # The client already handles retries and errors
-        verified_data = await generate_content(final_prompt)
+
+        client = get_client()
+        if client and client.has_stage2_cache:
+            # Cache active: send only the dynamic headers part (~30 tokens vs ~1061)
+            final_prompt = format_stage2_dynamic(headers_text)
+            verified_data = await client.generate_stage2(final_prompt)
+        else:
+            # Fallback: send full prompt
+            final_prompt = format_stage2_prompt(headers_text)
+            verified_data = await generate_content(final_prompt)
         self.api_calls += 1
         
         if verified_data is None:
@@ -69,11 +72,11 @@ class Stage2EnhancedHeaderVerifier:
                 header_info = next((h for h in batch if h['chunk_id'] == item.get('chunk_id')), None)
 
                 # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
-                ai_category = item.get('verified_category', 'OTHERS')
-                if ai_category and ai_category.upper() not in VALID_CATEGORIES:
-                    logger.warning(f"⚠️ AI generated invalid category '{ai_category}' in Stage 2 - forcing to OTHERS")
+                ai_category = item.get('verified_category', 'other')
+                if ai_category and ai_category.lower() not in VALID_CATEGORIES:
+                    logger.warning(f"⚠️ AI generated invalid category '{ai_category}' in Stage 2 - forcing to other")
                     logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
-                    ai_category = "OTHERS"
+                    ai_category = "other"
 
                 batch_results.append(VerifiedHeader(
                     chunk_id=item.get('chunk_id', 0),
@@ -171,12 +174,18 @@ class Stage2EnhancedHeaderVerifier:
         total_batches = len(all_batches)
         logger.info(f"🚀 Stage 2 PARALLEL: Processing {total_batches} header batches concurrently")
         
+        # Set up Stage 2 context cache once before all batches fire
+        client = get_client()
+        if client:
+            cache_ok = client.setup_stage2_cache(STAGE2_SYSTEM_INSTRUCTION)
+            logger.info(f"🗄️ Stage 2 context cache: {'ACTIVE' if cache_ok else 'UNAVAILABLE (using standard calls)'}")
+
         # Create all tasks for parallel execution
         tasks = [
             self._process_single_header_batch(batch_num + 1, batch, total_batches)
             for batch_num, batch in enumerate(all_batches)
         ]
-        
+
         # Execute all tasks in parallel
         batch_results = await asyncio.gather(*tasks, return_exceptions=True)
         

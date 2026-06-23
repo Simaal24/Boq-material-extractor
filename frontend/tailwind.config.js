@@ -5,7 +5,12 @@ export default {
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
-    extend: {},
+    extend: {
+      fontFamily: {
+        sans: ['Lato', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        lato: ['Lato', 'sans-serif'],
+      },
+    },
   },
   plugins: [],
 }

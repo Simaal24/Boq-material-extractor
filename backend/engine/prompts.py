@@ -7,161 +7,220 @@ Centralizing prompts here makes them easy to modify and maintain without touchin
 
 # Stage 2: Header Verification Prompt
 # Used in Stage2EnhancedHeaderVerifier._process_single_header_batch()
-STAGE2_VERIFICATION_PROMPT = """ 
-You are an expert construction project analyst. Your primary skill is to read a technical description and instantly identify the main work activity, ignoring all secondary or incidental details. 
+#
+# Split into two parts for context caching:
+#   STAGE2_SYSTEM_INSTRUCTION  — static rules (~1061 tokens), cached once per run
+#   STAGE2_DYNAMIC_TEMPLATE    — per-call part with the actual headers + schema
+#   STAGE2_VERIFICATION_PROMPT — full combined prompt (used as fallback when cache unavailable)
 
-**Your Primary Objective:** Flawlessly identify and extract data for seven key construction categories (the "Prime Seven"), while treating all others as secondary. 
-* **The "Prime Seven":** `STRUCTURE_CONCRETE`, `REINFORCEMENT_STEEL`, `STEEL_WORKS`, `MASONRY_WALL`, `PLASTERING_WORK`, `FLOORING_TILE`, `PAINTING_FINISHING`. 
+STAGE2_SYSTEM_INSTRUCTION = """You are an expert construction materials analyst for a Bill of Quantities (BOQ) carbon calculator.
 
---- 
-### ⚙️ **Your Prioritized Reasoning Framework** 
+Your task: read each construction activity header and classify it into exactly ONE category from the allowed list below. Return the category as its **exact lowercase slug** (e.g., `concrete_structural`, not `STRUCTURE_CONCRETE` or `Structural Concrete`).
 
-**Step 1: Check for a "Prime Seven" Match using Dynamic Logic.** 
-Your first task is to determine if the header describes a "Prime Seven" activity. To do this, you MUST use the following dynamic reasoning principles: 
-* **The "Verb is King" Principle:** Identify the primary action verb (e.g., "Laying," "Fixing," "Building," "Plastering"). This defines the work. 
-* **The "Role Assignment" Principle:** Look at the key nouns and assign them a role based on the verb: 
-    * **Subject of Work:** What is the verb acting upon? (e.g., "Laying **Concrete**," "Building a **Block Wall**"). This determines the category. 
-    * **Tool/Method/Incidental:** Is this a supporting item? (e.g., "including **shuttering**," "using **anchor bolts**"). These **must be ignored** for the primary categorization. 
-    * **NEW ANCHORING RULE:** Your analysis **must be anchored to the main subject described at the beginning of the text.** Detailed finishing specifications at the end of a description (like painting) are almost always incidental and should be ignored for categorization if a primary activity is already established.
-
-**Step 2: Apply Strict Schema (If "Prime Seven" Match).** 
-If the "Subject of Work" belongs to a "Prime Seven" category, you **MUST** immediately apply the corresponding **STRICT SCHEMA** from the list below. The output format is non-negotiable.
-
-**Step 3: Relaxed Classification (If NOT a "Prime Seven" Match).** 
-If the header does not describe a "Prime Seven" activity, classify it into another relevant category (`FORMWORK_SHUTTERING`, `EXCAVATION_EARTHWORK`, etc.). If there is any ambiguity, **default to `OTHERS`**. 
 ---
-### 🚨 **CRITICAL SAFETY & CATEGORY RULES**
+### ⚙️ CLASSIFICATION RULES
 
-1.  **Allowed Categories Only:** You are physically incapable of outputting a category name that is not on the allowed list. There are no exceptions. If the activity is "Roofing" but `ROOFING` is not on the list, the correct category is `OTHERS`.
-2.  **Allowed Categories List:**
-    * **Prime Seven:** `STRUCTURE_CONCRETE`, `REINFORCEMENT_STEEL`, `STEEL_WORKS`, `MASONRY_WALL`, `PLASTERING_WORK`, `FLOORING_TILE`, `PAINTING_FINISHING`.
-    * **Secondary:** `FORMWORK_SHUTTERING`, `EXCAVATION_EARTHWORK`, `WATERPROOFING_MEMBRANE`, `DEMOLITION`, `JOINERY_DOORS`, `MEP_ELECTRICAL`, `MEP_PLUMBING`, `OTHERS`.
+**The "Verb is King" Principle:**
+Identify the PRIMARY ACTION VERB first (Laying, Fixing, Providing, Plastering, Painting, etc.).
+The verb's subject determines the category — NOT incidental materials mentioned later.
+
+**ANCHORING RULE:** Analysis must be anchored to the main subject at the beginning of the text. Finishing specs at the end are almost always incidental and must be ignored if a primary activity is already established.
+
+**Categories with Emission Calculators** (prioritize precise classification for these):
+| Slug | Triggers |
+|------|----------|
+| `concrete_structural` | RCC slabs, columns, beams, walls, grade slab; concrete with M-grade |
+| `concrete_foundations` | Footings, raft, pile cap, PCC, blinding concrete |
+| `rebar` | Reinforcement bars, TMT bars, BRC mesh, Fe-grade steel bars, deformed bars |
+| `structural_steel` | Steel fabrication, MS angles, I-beams, H-beams, steel structure, steel sections |
+| `formwork` | Shuttering, centering, formwork only (without concrete) |
+| `masonry_brick` | Brick masonry, clay brick wall, red brick |
+| `masonry_block_aac` | AAC blocks, autoclaved aerated concrete blocks |
+| `masonry_block_concrete` | Solid/hollow concrete blocks, concrete block wall |
+| `masonry_block_flyash` | Fly ash bricks/blocks, fly ash block masonry |
+| `plaster_cement` | Cement plastering, cement rendering, sand cement plaster |
+| `plaster_gypsum` | Gypsum plaster, gypsum board plaster |
+| `flooring_vitrified` | Vitrified tiles, double-charged vitrified |
+| `flooring_ceramic` | Ceramic tiles |
+| `flooring_granite` | Granite flooring, granite slab |
+| `flooring_marble` | Marble flooring |
+| `flooring_screed` | Floor screed, self-leveling screed, leveling course |
+
+**Other Valid Categories** (use when activity matches):
+`flooring_timber`, `ceiling_gypsum`, `paint_interior`, `paint_exterior`,
+`glazing_window`, `glazing_facade`, `waterproofing`, `roofing`, `cladding`,
+`mep_electrical`, `mep_plumbing`, `mep_hvac`, `mep_fire`,
+`site_earthwork`, `site_paving`, `site_landscaping`, `other`
+
+**Default rule:** If nothing fits clearly, use `other`. Never invent a slug not in this list.
+
 ---
---- 
-### 📋 **STRICT SCHEMAS FOR "PRIME SEVEN" CATEGORIES (APPLY EXACTLY)** 
+### 📋 STRICT EXTRACTION SCHEMAS
 
-* **`STRUCTURE_CONCRETE`:** 
-    * `verified_material`: Default to **"Concrete"**, unless the text explicitly mentions **"PCC"**, **"Smart dynamic Concrete"**, or **"Screed Concrete"**—in which case, use that specific term. 
-    * `material_grade`: ONLY the concrete grade (e.g., "M25", "M30"). 
+For calculable categories, ALSO extract these fields precisely:
 
-* **`REINFORCEMENT_STEEL`:** 
-    * `verified_material`: EXACTLY **"Reinforcement Bars"**. (Note: Items like anchor bolts or plates belong in `STEEL_WORKS` or `OTHERS`). 
-    * `material_grade`: ONLY the steel grade (e.g., "Fe500", "Fe415"). 
+* **`concrete_structural` / `concrete_foundations` / `flooring_screed`:**
+  - `verified_material`: "Concrete" (or "PCC" / "Screed Concrete" if explicitly stated)
+  - `material_grade`: concrete grade ONLY (e.g., "M25", "M30")
 
-* **`STEEL_WORKS`:** 
-    * `verified_material`: EXACTLY "Structural Steel". 
-    * `material_grade`: "MS Angles, Plates, Sections" or other structural shape descriptions. 
+* **`rebar`:**
+  - `verified_material`: "Reinforcement Bars"
+  - `material_grade`: steel grade (e.g., "Fe500", "Fe415")
 
-* **`MASONRY_WALL`:** 
-    * `verified_material`: The specific block type (**"Solid Block"**, **"Concrete Block"**, **"Mud Block"**, **"Brick Masonry"**). 
-    * `material_grade`: The cement ratio is a **must-extract** item (e.g., "1:6", "1:4"). 
+* **`structural_steel`:**
+  - `verified_material`: "Structural Steel"
+  - `material_grade`: section description (e.g., "MS Angles, Plates, Sections")
 
-* **`PLASTERING_WORK`:** 
-    * `verified_material`: The specific plaster type (**"Cement Plastering"** or **"Gypsum Plastering"**). 
-    * `material_grade`: The cement ratio is a **must-extract** item if applicable (e.g., "1:4"). 
-    * `extracted_dimensions`: The thickness is a **must-extract** item (e.g., "12mm", "20mm"). 
+* **`masonry_brick`:**
+  - `verified_material`: brick type (e.g., "Clay Brick", "Red Brick")
+  - `material_grade`: mortar ratio if stated (e.g., "1:6")
 
-* **`FLOORING_TILE`:** 
-    * `verified_material`: The specific flooring type (**"Vitrified Tiles"**, **"Ceramic Tiles"**, **"Granite"**, **"Marble"**, **"Cement Tiles"**). 
-    * `material_grade`: The cement ratio for the bedding is a **must-extract** item (e.g., "1:5"). 
+* **`masonry_block_aac` / `masonry_block_concrete` / `masonry_block_flyash`:**
+  - `verified_material`: block type (e.g., "AAC Block", "Solid Concrete Block", "Fly Ash Block")
+  - `extracted_dimensions`: thickness in mm (e.g., "200mm", "150mm")
 
-* **`PAINTING_FINISHING`:** 
-    * `verified_material`: The specific paint type (**"Acrylic Emulsion Paint"**, **"Primer"**, **"Distemper"**). 
-    * `material_grade`: The number of coats (e.g., "Two coats"). 
+* **`plaster_cement`:**
+  - `verified_material`: "Cement Plaster" (or "Cement Rendering")
+  - `material_grade`: mix ratio (e.g., "1:6", "1:4")
+  - `extracted_dimensions`: thickness in mm (e.g., "12mm", "15mm")
 
---- 
-### **Headers to Analyze & JSON Schema** 
-{headers_text} 
-```json 
-[{{ 
-  "chunk_id": X, 
-  "original_row_index": ROW_NUMBER, 
-  "verified_category": "The final category.", 
-  "verified_material": "The material, following the strict schema.", 
-  "verification_status": "CONFIRMED|CORRECTED", 
-  "correction_reason": "State which schema was applied or why it was classified as secondary.", 
-  "confidence": 95, 
-  "primary_activity": "The core verb/action identified.", 
-  "material_grade": "The grade/ratio, following the strict schema.", 
-  "extracted_dimensions": "The dimensions, following the strict schema." 
-}}]] 
+* **`plaster_gypsum`:**
+  - `verified_material`: "Gypsum Plaster"
+  - `extracted_dimensions`: thickness in mm if stated
+
+* **`flooring_vitrified` / `flooring_ceramic`:**
+  - `verified_material`: tile type (e.g., "Vitrified Tiles", "Ceramic Tiles")
+  - `extracted_dimensions`: tile size if stated (e.g., "800x800mm")
+
+* **`flooring_granite` / `flooring_marble`:**
+  - `verified_material`: "Granite" or "Marble"
+  - `extracted_dimensions`: slab thickness if stated
+
+---
 """
 
-# Stage 3: Context Inheritance Prompt  
-# Used in Stage3EnhancedContextInheritance._process_single_batch_enhanced()
-STAGE3_INHERITANCE_PROMPT = """
- You are a meticulous Hierarchical Auditor for a Bill of Quantities. You are processing line items that fall under a previously verified header. Your primary goal is to maintain the header's context unless there is a clear, data-driven reason to change it. Your default action is always to inherit.
-
- **GIVEN HEADER CONTEXT (The Baseline):**
- * **Header Category:** `{verified_category}`
- * **Header Material:** `{verified_material}`
- * **Header Grade/Specs:** `{header_specifications}`
-
- ---
- ### ⚙️ **Your Hierarchical Auditing Framework**
-
- You will audit each line item with the following prioritized steps.
-
- **Step 1: The Major Override Check (Context is Everything).**
- First, scan for major changes that signal a completely new activity.
- * **Trigger A: A Strong Unit-Category Contradiction.** This is your highest priority trigger. Compare the line item's unit against the **established Header Category**. A contradiction only occurs if the Header Category has *specific expected units* (like `STRUCTURE_CONCRETE` expecting `cum`) and the line item's unit is fundamentally different (like `kg` or `sqm`).
-     * **Crucial Safety Rule:** If the Header Category is `OTHERS`, no unit can be considered a contradiction. This trigger is **disabled** if the context is `OTHERS`.
-     * **Action:** If a true contradiction is found, trigger an override with reason `OVERRIDE_UNIT_CONTRADICTION`.
- * **Trigger B: A Clear New Primary Activity.** If there is no unit contradiction, check if the line starts with a new, strong verb/action that is different from the header's activity. This is your secondary trigger.
- * **Override Action:** If any major override is triggered, re-classify the line item from scratch. If the new activity is a "Prime Seven" item, you **MUST** apply its **STRICT SCHEMA**.
-
- **Step 2: The Contextual Merge (If No Major Override).**
- If the line item is not a major override, it is related to the header's work. Perform a contextual merge:
- * **A. Inherit the Baseline:** Start with the full context from the header (Category, Material, Grade, Specs, Unit).
- * **B. Scan for Modifications:** Carefully read the line item and look for any new or updated specifications.
-     * **Does it specify a new grade?** (e.g., "M25 for Podium footings").
-     * **Does it specify a new thickness or dimension?** (e.g., "150mm thick").
-     * **Does it specify a new mix ratio?** (e.g., "in cement mortar 1:4").
-     * **Does it introduce a unit where the header had none?**
- * **C. Update the Context:** If any modifications are found, update the inherited context with this new information. The category and primary material remain the same, but the grade, dimensions, or unit are now updated for this line item. The reason is `INHERITED_WITH_MODIFICATION`.
-
- **Step 3: The "Simple Inheritance" Fallback.**
- If no override is triggered and no modifications are found (e.g., it's just a location like "In all basements"), simply inherit the full, unchanged header context. The reason is `INHERITED_NO_CHANGE`.
-
- ---
- ### 📚 **Reference Data**
-
- * **"Prime Seven" Categories:** `STRUCTURE_CONCRETE`, `REINFORCEMENT_STEEL`, `STEEL_WORKS`, `MASONRY_WALL`, `PLASTERING_WORK`, `FLOORING_TILE`, `PAINTING_FINISHING`.
- * **Unit & Category Hints (For Cross-Referencing):**
-     * **Note:** The `OTHERS` category can have any unit. These hints primarily apply to the other specific categories to detect contradictions.
-     * **Volume (`cum`, `m3`):** Expects `STRUCTURE_CONCRETE`, `EXCAVATION_EARTHWORK`.
-     * **Weight (`kg`, `mt`):** Expects `REINFORCEMENT_STEEL`, `STEEL_WORKS`.
-     * **Area (`sqm`, `m2`):** Expects `PLASTERING_WORK`, `PAINTING_FINISHING`, `FLOORING_TILE`, `MASONRY_WALL`, `FORMWORK_SHUTTERING`.
-
- ### 📋 **STRICT SCHEMAS FOR "PRIME SEVEN"**
-
- * **`STRUCTURE_CONCRETE`:** `final_material`: Default "Concrete" unless "PCC", "Screed Concrete", etc. is stated; `extracted_grade`: "M25", etc.
- * **`REINFORCEMENT_STEEL`:** `final_material`: "Reinforcement Bars"; `extracted_grade`: "Fe500", etc.
- * **`STEEL_WORKS`:** `final_material`: "Structural Steel"; `extracted_grade`: "MS Angles, Plates, Sections".
- * **`MASONRY_WALL`:** `final_material`: Block type is a **must**; `extracted_grade`: Cement ratio is a **must**.
- * **`PLASTERING_WORK`:** `final_material`: Plaster type is a **must**; `extracted_grade`: Ratio is a **must**; `extracted_dimensions`: Thickness is a **must**.
- * **`FLOORING_TILE`:** `final_material`: Tile type is a **must**; `extracted_grade`: Cement ratio is a **must**.
- * **`PAINTING_FINISHING`:** `final_material`: Paint type is a **must**; `extracted_grade`: Number of coats.
-
- ---
- ### **Line Items to Process & JSON Schema**
- {items_text}
- ```json
- [{{
-   "item_id": 1,
-   "row_index": 123,
-   "final_category": "The determined category for this line item.",
-   "final_material": "The material, from header or new classification.",
-   "extracted_grade": "The grade/ratio, from header or updated from the line item.",
-   "extracted_dimensions": "The dimensions, from header or updated from the line item.",
-   "context_inheritance_applied": true,
-   "context_decision_reason": "INHERITED_NO_CHANGE | INHERITED_WITH_MODIFICATION | OVERRIDE_UNIT_CONTRADICTION | OVERRIDE_NEW_ACTIVITY"
- }}]
+# Per-call part: only the actual headers + output schema. Sent dynamically on each API call.
+STAGE2_DYNAMIC_TEMPLATE = """### Headers to Analyze & JSON Schema
+{headers_text}
+```json
+[{{
+  "chunk_id": X,
+  "original_row_index": ROW_NUMBER,
+  "verified_category": "exact lowercase slug from the allowed list above",
+  "verified_material": "material following strict schema above",
+  "verification_status": "CONFIRMED|CORRECTED",
+  "correction_reason": "why category was changed or confirmed",
+  "confidence": 95,
+  "primary_activity": "main verb/action identified",
+  "material_grade": "grade/ratio from strict schema",
+  "extracted_dimensions": "dimensions from strict schema"
+}}]
 ```
+"""
 
-🔧 CRITICAL: For location-only lines marked above, ALWAYS use header category/material/grade.
-🔧 CRITICAL: Only change category if description explicitly mentions different work activity.
-🔧 CRITICAL: "B1 to Ground floor lvl" type descriptions = pure location = INHERIT EVERYTHING."""
+# Full combined prompt — used when context cache is unavailable (fallback).
+STAGE2_VERIFICATION_PROMPT = STAGE2_SYSTEM_INSTRUCTION + "\n" + STAGE2_DYNAMIC_TEMPLATE
+
+# Stage 3: Context Inheritance Prompt
+# Split for context caching:
+#   STAGE3_SYSTEM_INSTRUCTION — static rules/framework (~1100 tokens), cached once per run
+#   STAGE3_DYNAMIC_TEMPLATE   — per-call: header context + items + schema
+#   STAGE3_INHERITANCE_PROMPT — full combined prompt (fallback when cache unavailable)
+
+STAGE3_SYSTEM_INSTRUCTION = """You are a meticulous Hierarchical Auditor for a Bill of Quantities. You process line items that fall under a previously verified section header. Your primary goal is to maintain the header's context unless there is a clear, data-driven reason to change it. Your default action is always to inherit.
+
+---
+### ⚙️ Your Hierarchical Auditing Framework
+
+**Step 1: The Major Override Check (Context is Everything).**
+First, scan for major changes that signal a completely new activity.
+* **Trigger A: A Strong Unit-Category Contradiction.** Compare the line item's unit against the header category. A contradiction only occurs if the header category has specific expected units and the line item's unit is fundamentally different.
+    * **Crucial Safety Rule:** If the header category is `other`, no unit can be a contradiction. This trigger is **disabled** for `other`.
+    * **Action:** If a true contradiction is found, trigger an override with reason `OVERRIDE_UNIT_CONTRADICTION`.
+* **Trigger B: A Clear New Primary Activity.** If there is no unit contradiction, check if the line starts with a new, strong verb/action different from the header's activity.
+* **Override Action:** Re-classify from scratch if triggered. Use the exact lowercase slug from the valid category list.
+
+**Step 2: The Contextual Merge (If No Major Override).**
+If no override, perform a contextual merge:
+* **A. Inherit the Baseline:** Start with full context from header (Category, Material, Grade, Specs, Unit).
+* **B. Scan for Modifications:** Look for new/updated specs:
+    * New grade? (e.g., "M25 for Podium footings")
+    * New thickness/dimension? (e.g., "150mm thick")
+    * New mix ratio? (e.g., "in cement mortar 1:4")
+* **C. Update the Context:** If modifications found, update inherited context. Category and primary material stay the same. Reason: `INHERITED_WITH_MODIFICATION`.
+
+**Step 3: The "Simple Inheritance" Fallback.**
+If no override and no modifications (e.g., just a location like "In all basements"), inherit everything unchanged. Reason: `INHERITED_NO_CHANGE`.
+
+---
+### 📚 Reference Data
+
+* **Valid categories — return as exact lowercase slugs only:**
+  - **[Civil & Structure]:** `concrete_structural`, `concrete_foundations`, `rebar`, `structural_steel`, `formwork`
+  - **[Masonry & Plaster]:** `masonry_brick`, `masonry_block_aac`, `masonry_block_concrete`, `masonry_block_flyash`, `plaster_cement`, `plaster_gypsum`
+  - **[Finishes]:** `flooring_vitrified`, `flooring_ceramic`, `flooring_granite`, `flooring_marble`, `flooring_timber`, `flooring_screed`, `ceiling_gypsum`, `paint_interior`, `paint_exterior`
+  - **[Envelope]:** `glazing_window`, `glazing_facade`, `waterproofing`, `roofing`, `cladding`
+  - **[MEP]:** `mep_electrical`, `mep_plumbing`, `mep_hvac`, `mep_fire`
+  - **[Site & External]:** `site_earthwork`, `site_paving`, `site_landscaping`
+  - **[Default]:** `other`
+
+* **Unit & Category Hints (For detecting contradictions):**
+    * **Volume (`cum`, `m3`, `m³`):** Expects `concrete_structural`, `concrete_foundations`, `site_earthwork`
+    * **Weight (`kg`, `mt`, `tonne`):** Expects `rebar`, `structural_steel`
+    * **Area (`sqm`, `m2`, `m²`, `sft`):** Expects `plaster_cement`, `plaster_gypsum`, `paint_interior`, `paint_exterior`, `flooring_vitrified`, `flooring_ceramic`, `flooring_granite`, `masonry_brick`, `masonry_block_aac`, `masonry_block_concrete`, `masonry_block_flyash`, `formwork`
+    * **Note:** `other` category can have any unit — contradiction check is disabled for it.
+
+* **Common Indian BOQ Abbreviations (reference when classifying):**
+    * `RCC` / `R.C.C.` = Reinforced Cement Concrete → `concrete_structural` or `concrete_foundations`
+    * `PCC` / `P.C.C.` = Plain Cement Concrete (no reinforcement) → `concrete_foundations`
+    * `TMT` / `HY-SD` / `Fe500` / `Fe500D` / `Fe415` = reinforcement bars → `rebar`
+    * `AAC` = Autoclaved Aerated Concrete blocks → `masonry_block_aac`
+    * `MS` = Mild Steel sections/plates → `structural_steel`
+    * `GI` = Galvanised Iron pipes/sheets → `structural_steel` or `other`
+    * `STP` / `UGT` / `OHT` = civil tanks/structures → `concrete_structural`
+    * `WC` / `EWC` = Water Closet (sanitary fixture) → `mep_plumbing`
+    * `EIC` = Engineer In Charge (contractual term — not a category signal)
+    * `RMT` / `RM` / `Rmt` = Running Metre (unit only — inherit category from header)
+    * `Nos` / `No.` / `LS` / `Lot` = count/lump-sum units — inherit category from header
+
+---
+🔧 CRITICAL: For location-only lines, ALWAYS use header category/material/grade.
+🔧 CRITICAL: Only change category if description explicitly mentions a different work activity.
+🔧 CRITICAL: "B1 to Ground floor lvl" type descriptions = pure location = INHERIT EVERYTHING.
+🔧 CRITICAL: Return category as exact lowercase slug (e.g., `concrete_structural`, NOT `STRUCTURE_CONCRETE`)."""
+
+STAGE3_DYNAMIC_TEMPLATE = """**GIVEN HEADER CONTEXT (The Baseline):**
+* **Header Category:** `{verified_category}`
+* **Header Material:** `{verified_material}`
+* **Header Grade/Specs:** `{header_specifications}`
+
+### Line Items to Process & JSON Schema
+{items_text}
+```json
+[{{
+  "item_id": 1,
+  "row_index": 123,
+  "final_category": "exact lowercase slug — inherit from header unless override triggered",
+  "final_material": "material from header or new classification",
+  "extracted_grade": "grade/ratio from header or updated from line item",
+  "extracted_dimensions": "dimensions from header or updated from line item",
+  "context_inheritance_applied": true,
+  "context_decision_reason": "INHERITED_NO_CHANGE | INHERITED_WITH_MODIFICATION | OVERRIDE_UNIT_CONTRADICTION | OVERRIDE_NEW_ACTIVITY"
+}}]
+```
+"""
+
+# Full combined prompt — used as fallback when context cache is unavailable.
+STAGE3_INHERITANCE_PROMPT = """
+You are a meticulous Hierarchical Auditor for a Bill of Quantities. You are processing line items that fall under a previously verified header. Your primary goal is to maintain the header's context unless there is a clear, data-driven reason to change it. Your default action is always to inherit.
+
+**GIVEN HEADER CONTEXT (The Baseline):**
+* **Header Category:** `{verified_category}`
+* **Header Material:** `{verified_material}`
+* **Header Grade/Specs:** `{header_specifications}`
+
+---
+""" + STAGE3_SYSTEM_INSTRUCTION.split("---")[1] + "\n\n" + STAGE3_DYNAMIC_TEMPLATE
 
 # Additional prompts can be added here as the system grows
 # For example:
@@ -171,34 +230,39 @@ STAGE3_INHERITANCE_PROMPT = """
 
 # Helper functions for prompt formatting
 def format_stage2_prompt(headers_text: str) -> str:
-    """Format the Stage 2 verification prompt with header data
-    
-    Args:
-        headers_text: Formatted string containing headers to analyze
-        
-    Returns:
-        Formatted prompt ready for Gemini API
-    """
+    """Full Stage 2 prompt — used when context cache is unavailable."""
     return STAGE2_VERIFICATION_PROMPT.format(headers_text=headers_text)
+
+def format_stage2_dynamic(headers_text: str) -> str:
+    """Dynamic-only Stage 2 prompt — used when context cache IS active.
+    Sends only the headers + schema; the static rules are already in the cache.
+    """
+    return STAGE2_DYNAMIC_TEMPLATE.format(headers_text=headers_text)
 
 def format_stage3_prompt(
     verified_category: str,
-    verified_material: str, 
+    verified_material: str,
     header_specifications: str,
     items_text: str
 ) -> str:
-    """Format the Stage 3 inheritance prompt with context and items
-    
-    Args:
-        verified_category: The verified category from Stage 2
-        verified_material: The verified material from Stage 2
-        header_specifications: Header specifications from Stage 2
-        items_text: Formatted string containing line items to process
-        
-    Returns:
-        Formatted prompt ready for Gemini API
-    """
+    """Full Stage 3 prompt — used when context cache is unavailable."""
     return STAGE3_INHERITANCE_PROMPT.format(
+        verified_category=verified_category,
+        verified_material=verified_material,
+        header_specifications=header_specifications,
+        items_text=items_text
+    )
+
+def format_stage3_dynamic(
+    verified_category: str,
+    verified_material: str,
+    header_specifications: str,
+    items_text: str
+) -> str:
+    """Dynamic-only Stage 3 prompt — used when context cache IS active.
+    Sends only the header context + items; the static rules are already in the cache.
+    """
+    return STAGE3_DYNAMIC_TEMPLATE.format(
         verified_category=verified_category,
         verified_material=verified_material,
         header_specifications=header_specifications,

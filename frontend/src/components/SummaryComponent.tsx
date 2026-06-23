@@ -53,7 +53,7 @@ const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onRese
     
     // Auto-size columns
     const colWidths = Object.keys(exportData[0] || {}).map(key => ({
-      wch: Math.max(key.length, ...exportData.map(row => String(row[key] || '').length))
+      wch: Math.max(key.length, ...exportData.map(row => String((row as any)[key] || '').length))
     }));
     ws['!cols'] = colWidths;
     

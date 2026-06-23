@@ -36,6 +36,27 @@ from .patterns import (
 
 logger = logging.getLogger(__name__)
 
+# Maps legacy UPPERCASE category names (from patterns.py helpers) to new taxonomy slugs
+_LEGACY_CATEGORY_MAP: dict[str, str] = {
+    "STRUCTURE_CONCRETE":     "concrete_structural",
+    "EXCAVATION_EARTHWORK":   "site_earthwork",
+    "REINFORCEMENT_STEEL":    "rebar",
+    "STEEL_WORKS":            "structural_steel",
+    "FORMWORK_SHUTTERING":    "formwork",
+    "MASONRY_WALL":           "masonry_block_concrete",
+    "PLASTERING_WORK":        "plaster_cement",
+    "FLOORING_TILE":          "flooring_vitrified",
+    "WATERPROOFING_MEMBRANE": "waterproofing",
+    "PAINTING_FINISHING":     "paint_interior",
+    "JOINERY_DOORS":          "glazing_window",
+    "GLAZING":                "glazing_facade",
+    "MEP_ELECTRICAL":         "mep_electrical",
+    "MEP_PLUMBING":           "mep_plumbing",
+    "DEMOLITION":             "other",
+    "OTHERS":                 "other",
+}
+
+
 class Stage1EnhancedHeaderDetector:
     """ENHANCED header detection with complex patterns and specification extraction"""
 
@@ -193,68 +214,85 @@ class Stage1EnhancedHeaderDetector:
         analysis = self.analyze_boq_structure(text)
         text_lower = text.lower()
         
-        # NEW: Priority 2: Activity-based classification
+        # NEW: Priority 2: Activity-based classification (maps legacy output to new slugs)
         activity_category, _, confidence = get_activity_priority_category(text)
         if activity_category and confidence >= 85.0:
-            logger.info(f"🎯 ACTIVITY PRIORITY: {activity_category} (confidence: {confidence})")
-            return activity_category
-        
-        # PRIORITY 3: Work type over material type 
+            mapped = _LEGACY_CATEGORY_MAP.get(activity_category.upper(), "other")
+            logger.info(f"🎯 ACTIVITY PRIORITY: {activity_category} → {mapped} (confidence: {confidence})")
+            return mapped
+
+        # PRIORITY 3: Work type over material type (specific patterns before generic ones)
         work_type_patterns = [
-            (["concrete", "laying concrete", "placing concrete", "rcc", "pcc", "screed concrete"], "STRUCTURE_CONCRETE"),
-            (["excavation", "excavating", "digging", "earth work", "soil removal"], "EXCAVATION_EARTHWORK"),
-            (["fabricating", "cutting steel", "bending steel", "tmt bars", "steel bars", "reinforcement"], "REINFORCEMENT_STEEL"),
-            (["masonry", "brick work", "block work", "wall construction"], "MASONRY_WALL"),
-            (["plastering", "rendering", "cement plaster"], "PLASTERING_WORK"),
-            (["paint", "painting", "emulsion", "primer"], "PAINTING_FINISHING"),
-            (["false ceiling", "ceiling system", "gypsum board"], "OTHERS"),
-            (["formwork", "shuttering", "centering"], "FORMWORK_SHUTTERING")
+            (["aac block", "aac blocks", "autoclaved aerated"], "masonry_block_aac"),
+            (["fly ash block", "flyash block", "fly ash brick"], "masonry_block_flyash"),
+            (["solid block", "solid concrete block", "hollow concrete block", "hollow block", "concrete block masonry"], "masonry_block_concrete"),
+            (["brick masonry", "clay brick", "red brick", "brick work"], "masonry_brick"),
+            (["concrete", "laying concrete", "placing concrete", "rcc", "pcc", "screed concrete"], "concrete_structural"),
+            (["excavation", "excavating", "digging", "earth work", "soil removal"], "site_earthwork"),
+            (["fabricating", "cutting steel", "bending steel", "tmt bars", "steel bars", "reinforcement"], "rebar"),
+            (["masonry", "block work", "wall construction"], "masonry_block_concrete"),
+            (["gypsum plaster", "gypsum board plaster"], "plaster_gypsum"),
+            (["plastering", "rendering", "cement plaster", "sand cement plaster"], "plaster_cement"),
+            (["paint", "painting", "emulsion", "primer"], "paint_interior"),
+            (["false ceiling", "ceiling system"], "ceiling_gypsum"),
+            (["formwork", "shuttering", "centering"], "formwork"),
         ]
-        
+
         for keywords, category in work_type_patterns:
             if any(keyword in text_lower for keyword in keywords):
                 logger.info(f"🎯 Work type priority: {category} for keywords: {keywords}")
                 return category
-        
+
         # PRIORITY 4: Direct keyword matching for specific categories
         direct_category_matches = [
-            (["surface excavation", "excavation exceeding", "excavation in", "earthwork"], "EXCAVATION_EARTHWORK"),
-            (["concrete laying", "providing and laying concrete", "pcc", "rcc", "concrete slab"], "STRUCTURE_CONCRETE"),
-            (["reinforcement steel", "tmt bars", "steel bars", "deformed bars"], "REINFORCEMENT_STEEL"),
-            (["brick work", "masonry work", "aac block", "solid block"], "MASONRY_WALL"),
-            (["formwork", "shuttering", "centering"], "FORMWORK_SHUTTERING"),
-            (["plaster", "plastering"], "PLASTERING_WORK"),
-            (["flooring", "granite slab", "tiles", "vitrified"], "FLOORING_TILE"),  # Updated: Only granite slab
-            (["waterproofing", "damp proof"], "WATERPROOFING_MEMBRANE"),
-            (["paint", "painting", "emulsion", "primer"], "PAINTING_FINISHING"),
-            (["door", "window", "frame"], "JOINERY_DOORS"),
-            (["steel work", "structural steel"], "STEEL_WORKS"),
-            (["electrical", "wiring", "conduit"], "MEP_ELECTRICAL"),
-            (["plumbing", "pipe", "fitting"], "MEP_PLUMBING")
+            (["surface excavation", "excavation exceeding", "excavation in", "earthwork"], "site_earthwork"),
+            (["concrete laying", "providing and laying concrete", "pcc", "rcc", "concrete slab"], "concrete_structural"),
+            (["reinforcement steel", "tmt bars", "steel bars", "deformed bars"], "rebar"),
+            (["solid block", "concrete block", "hollow block"], "masonry_block_concrete"),
+            (["aac block"], "masonry_block_aac"),
+            (["brick work", "masonry work"], "masonry_block_concrete"),
+            (["formwork", "shuttering", "centering"], "formwork"),
+            (["plaster", "plastering"], "plaster_cement"),
+            (["vitrified", "vitrified tiles"], "flooring_vitrified"),
+            (["ceramic tiles", "ceramic tile"], "flooring_ceramic"),
+            (["granite slab", "granite flooring", "granite tile"], "flooring_granite"),
+            (["marble flooring", "marble tile"], "flooring_marble"),
+            (["waterproofing", "damp proof"], "waterproofing"),
+            (["paint", "painting", "emulsion", "primer"], "paint_interior"),
+            (["exterior paint", "exterior emulsion", "exterior coating"], "paint_exterior"),
+            (["door", "window", "aluminium window"], "glazing_window"),
+            (["curtain wall", "glazed facade", "structural glazing"], "glazing_facade"),
+            (["steel work", "structural steel", "ms angle", "ms plate"], "structural_steel"),
+            (["electrical", "wiring", "conduit", "cable"], "mep_electrical"),
+            (["plumbing", "pipe", "sanitary fitting"], "mep_plumbing"),
+            (["hvac", "air conditioning", "duct"], "mep_hvac"),
+            (["firefighting", "fire suppression", "sprinkler"], "mep_fire"),
+            (["paving", "external road", "kerb stone"], "site_paving"),
+            (["landscaping", "planting", "turf"], "site_landscaping"),
         ]
-        
+
         for keywords, category in direct_category_matches:
             if any(keyword in text_lower for keyword in keywords):
-                # NEW: Check if granite is incidental
                 if "granite" in text_lower and is_incidental_material_mention(text, "granite"):
-                    continue  # Skip granite aggregate mentions
+                    continue
                 logger.info(f"🎯 Direct category match: {category} for keywords: {keywords}")
                 return category
-        
+
         # PRIORITY 5: Verb-based overrides
-        if analysis.get("primary_verb") == "EXCAVATION": 
-            return "EXCAVATION_EARTHWORK"
-        elif analysis.get("primary_verb") in ["PAINTING_VERB", "PREPARE_SURFACE"]: 
-            return "PAINTING_FINISHING"
-        elif analysis.get("primary_verb") == "DEMOLITION": 
-            return "DEMOLITION"
-        
-        # PRIORITY 6: Material-based classification (only if not incidental)
+        if analysis.get("primary_verb") == "EXCAVATION":
+            return "site_earthwork"
+        elif analysis.get("primary_verb") in ["PAINTING_VERB", "PREPARE_SURFACE"]:
+            return "paint_interior"
+        elif analysis.get("primary_verb") == "DEMOLITION":
+            return "other"
+
+        # PRIORITY 6: Material-based classification via legacy map
         if analysis.get("material_type") and analysis["material_type"] in MATERIAL_CATEGORY_MAP:
-            return MATERIAL_CATEGORY_MAP[analysis["material_type"]]
-        
-        logger.warning(f"⚠️ Category fallback to OTHERS for: {text_lower[:50]}...")
-        return "OTHERS"
+            legacy = MATERIAL_CATEGORY_MAP[analysis["material_type"]]
+            return _LEGACY_CATEGORY_MAP.get(legacy.upper(), "other")
+
+        logger.warning(f"⚠️ Category fallback to other for: {text_lower[:50]}...")
+        return "other"
 
     def infer_material_from_header(self, text: str) -> str:
         """🔧 UPDATED: Material inference with demolition and activity priority"""
@@ -462,7 +500,7 @@ class Stage1EnhancedHeaderDetector:
         chunks = []
         header_registry = {}
         current_chunk_items = []
-        current_context = {"category": "OTHERS", "material": "Mixed", "header_text": "General Work"}
+        current_context = {"category": "other", "material": "Mixed", "header_text": "General Work"}
         current_specifications = {}
         chunk_id = 0
         

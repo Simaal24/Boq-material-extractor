@@ -384,9 +384,17 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                 logger.warning(f"❌ STAGE 3: No tasks created for '{sheet_name}' - no chunks with valid header context")
                 all_results[sheet_name] = {"error": f"No processable tasks found in {sheet_name}"}
                 continue
-            
+
             logger.info(f"🚀 STAGE 3: Executing {len(tasks)} parallel AI tasks for {processed_chunks} chunks ({total_items} total items)")
-            
+
+            # Set up Stage 3 context cache once before all tasks fire
+            from .gemini_client import get_client as _get_gemini_client
+            from .prompts import STAGE3_SYSTEM_INSTRUCTION
+            _client = _get_gemini_client()
+            if _client:
+                cache_ok = _client.setup_stage3_cache(STAGE3_SYSTEM_INSTRUCTION)
+                logger.info(f"🗄️ Stage 3 context cache: {'ACTIVE' if cache_ok else 'UNAVAILABLE (using standard calls)'}")
+
             # Execute all Stage 3 tasks in parallel
             stage3_start = time.time()
             logger.info(f"🧠 STAGE 3: Starting parallel AI processing...")

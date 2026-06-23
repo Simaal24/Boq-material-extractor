@@ -71,7 +71,7 @@ logging.getLogger('engine.pre_processor').setLevel(logging.INFO)
 
 # Initialize Flask app
 app = Flask(__name__)
-CORS(app)  # Enable CORS for frontend integration
+CORS(app, resources={r"/api/*": {"origins": "*"}}, supports_credentials=False)
 
 # Configuration
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB max file size
@@ -94,6 +94,9 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
 # OPTIMIZATION: In-memory cache for analysis results to avoid re-running analysis
 analysis_cache = {}
+
+# Cache for per-item extraction detail (populated by /api/process, consumed by /api/download-verification)
+items_cache: dict[str, list[dict]] = {}
 
 # Initialize Carbon Analysis components
 carbon_coefficients_manager = CarbonCoefficientsManager()
@@ -897,6 +900,327 @@ def clear_all_dynamic_coefficients():
         logger.error(f"Error clearing all dynamic coefficients: {str(e)}")
         return jsonify({"error": f"Failed to clear all coefficients: {str(e)}"}), 500
 
+
+# ── New clean endpoints (Phase B6) ───────────────────────────────────────────
+
+@app.route('/api/process', methods=['POST'])
+def process_boq():
+    """
+    Combined endpoint: extract + carbon calculate → WorkbenchPayload.
+    Replaces the old extract → summarize → carbon/calculate 3-call chain.
+
+    Request body: { file_path: str, selected_worksheets: [str] }
+    Response: WorkbenchPayload (rows, totals, warnings)
+    """
+    try:
+        data = request.get_json()
+        if not data or 'file_path' not in data or 'selected_worksheets' not in data:
+            return jsonify({"error": "Missing required parameters: file_path, selected_worksheets"}), 400
+
+        file_path = data['file_path']
+        selected_worksheets = data['selected_worksheets']
+
+        if not os.path.exists(file_path):
+            return jsonify({"error": "File not found — re-upload the file"}), 404
+
+        api_key = app.config.get('GEMINI_API_KEY')
+        if not api_key:
+            return jsonify({"error": "Gemini API key not configured"}), 500
+
+        from engine.pipeline import run_pipeline
+
+        cached_analysis = analysis_cache.get(file_path)
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            payload = loop.run_until_complete(
+                run_pipeline(file_path, selected_worksheets, api_key, cached_analysis)
+            )
+        finally:
+            loop.close()
+
+        if "error" in payload:
+            return jsonify({"error": payload["error"]}), 500
+
+        # Cache per-item detail for Excel download; also return to frontend for All Items tab
+        item_details = payload.pop("_item_details", [])
+        logger.info(f"item_details from pipeline: {len(item_details)} entries")
+        if item_details:
+            items_cache[file_path] = item_details
+            logger.info(f"✅ Cached {len(item_details)} item details for {os.path.basename(file_path)}")
+        else:
+            logger.warning(f"⚠️ No item_details returned by pipeline — Excel download will fail")
+
+        payload["item_details"] = item_details
+        return jsonify(payload)
+
+    except Exception as e:
+        logger.error(f"Process error: {e}\n{traceback.format_exc()}")
+        return jsonify({"error": f"Processing failed: {str(e)}"}), 500
+
+
+@app.route('/api/download-verification', methods=['GET'])
+def download_verification():
+    """
+    Return an Excel verification file matching the original BOQ extractor format.
+    One tab per worksheet + a Summary tab.
+    Columns (original order): Category | Material | Grade | Specifications | Unit | Quantity | Description | A1A3 (kgCO2e)
+    """
+    try:
+        import io
+        import openpyxl
+        from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+        from openpyxl.utils import get_column_letter
+        from collections import defaultdict
+        from engine.taxonomy import TAXONOMY, GROUP_DISPLAY
+
+        file_path = request.args.get("file_path", "")
+        details   = items_cache.get(file_path, [])
+
+        if not details:
+            return jsonify({"error": "No cached item data — run /api/process first"}), 404
+
+        # ── Style helpers ─────────────────────────────────────────────────────
+        thin   = Side(style="thin", color="D1D5DB")
+        border = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+        # Teal zone (AI-extracted): matches original teal-50 / teal-700 theme
+        TEAL_HDR  = PatternFill("solid", fgColor="0D9488")   # teal-600
+        TEAL_FONT = Font(bold=True, color="FFFFFF", size=10)
+        TEAL_CELL = PatternFill("solid", fgColor="F0FDFA")   # teal-50
+
+        # Gray zone (original BOQ data): matches original gray-50 / gray-600 theme
+        GRAY_HDR  = PatternFill("solid", fgColor="6B7280")   # gray-500
+        GRAY_FONT = Font(bold=True, color="FFFFFF", size=10)
+        GRAY_CELL = PatternFill("solid", fgColor="F9FAFB")   # gray-50
+
+        # A1A3 zone (new carbon column): green accent
+        GREEN_HDR  = PatternFill("solid", fgColor="059669")  # emerald-600
+        GREEN_FONT = Font(bold=True, color="FFFFFF", size=10)
+        GREEN_CELL = PatternFill("solid", fgColor="ECFDF5")  # emerald-50
+
+        # Worksheet separator row
+        SEP_FILL = PatternFill("solid", fgColor="F3F4F6")    # gray-100
+        SEP_FONT = Font(bold=True, color="374151", size=9)   # gray-700
+
+        # Column definitions — (header, width, zone)
+        # zone: "ai" = teal, "orig" = gray, "carbon" = green
+        COLS = [
+            ("Category",       22, "ai"),
+            ("Material",       22, "ai"),
+            ("Grade",          10, "ai"),
+            ("Specifications", 32, "ai"),
+            ("Unit",            8, "orig"),
+            ("Quantity",       12, "orig"),
+            ("Description",    62, "orig"),
+            ("A1A3 (kgCO2e)",  16, "carbon"),
+        ]
+        N = len(COLS)
+
+        # ── Group items by sheet ──────────────────────────────────────────────
+        sheets_order: list[str] = []
+        by_sheet: dict[str, list[dict]] = defaultdict(list)
+        for item in details:
+            sname = item.get("sheet", "Unknown")
+            if sname not in by_sheet:
+                sheets_order.append(sname)
+            by_sheet[sname].append(item)
+
+        wb = openpyxl.Workbook()
+        wb.remove(wb.active)   # remove default blank sheet
+
+        def _write_header_row(ws, row_num):
+            for ci, (hdr, w, zone) in enumerate(COLS, 1):
+                cell = ws.cell(row=row_num, column=ci, value=hdr)
+                if zone == "ai":
+                    cell.fill = TEAL_HDR; cell.font = TEAL_FONT
+                elif zone == "orig":
+                    cell.fill = GRAY_HDR; cell.font = GRAY_FONT
+                else:
+                    cell.fill = GREEN_HDR; cell.font = GREEN_FONT
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell.border = border
+                ws.column_dimensions[get_column_letter(ci)].width = w
+            ws.row_dimensions[row_num].height = 28
+
+        def _write_item_row(ws, row_num, item, sno):
+            cat   = item.get("category", "other")
+            specs = item.get("dimensions") or item.get("specs") or ""
+            a1a3  = item.get("a1a3_kgco2e", 0) or 0
+            nf    = item.get("needs_factor", False)
+
+            vals = [
+                cat,
+                item.get("material", ""),
+                item.get("grade", "") or "",
+                specs,
+                item.get("unit", ""),
+                item.get("quantity", ""),
+                item.get("description", ""),
+                round(a1a3, 3) if a1a3 else "",
+            ]
+
+            alt = (sno % 2 == 0)
+            for ci, (val, (_, _, zone)) in enumerate(zip(vals, COLS), 1):
+                cell = ws.cell(row=row_num, column=ci, value=val)
+                cell.border = border
+                cell.alignment = Alignment(vertical="center", wrap_text=(ci == 7))
+
+                if ci == 8:  # A1A3 column
+                    if a1a3 and a1a3 > 0:
+                        cell.fill = GREEN_CELL
+                        cell.font = Font(bold=True, size=9, color="065F46")
+                    elif nf:
+                        cell.fill = PatternFill("solid", fgColor="FEF3C7")  # amber-100
+                        cell.font = Font(size=9, color="92400E")
+                        cell.value = "needs factor"
+                elif zone == "ai":
+                    cell.fill = TEAL_CELL if not alt else PatternFill("solid", fgColor="E6FFFA")
+                    cell.font = Font(size=9)
+                    if ci == 1:  # Category bold
+                        cell.font = Font(bold=True, size=9, color="0F766E")
+                else:
+                    cell.fill = GRAY_CELL if not alt else PatternFill("solid", fgColor="F3F4F6")
+                    cell.font = Font(size=9, color="374151")
+
+            ws.row_dimensions[row_num].height = 15
+
+        # ── One tab per worksheet ─────────────────────────────────────────────
+        for sheet_name in sheets_order:
+            items = by_sheet[sheet_name]
+            # Excel sheet name max 31 chars
+            safe_name = sheet_name[:31]
+            ws = wb.create_sheet(title=safe_name)
+
+            # Title row
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=N)
+            title_cell = ws.cell(row=1, column=1, value=f"Worksheet: {sheet_name}  ({len(items)} items)")
+            title_cell.font  = Font(bold=True, size=11, color="1F2937")
+            title_cell.fill  = SEP_FILL
+            title_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+            ws.row_dimensions[1].height = 22
+
+            _write_header_row(ws, 2)
+            ws.freeze_panes = "A3"
+
+            for sno, item in enumerate(items, 1):
+                _write_item_row(ws, sno + 2, item, sno)
+
+            # Totals row at the bottom
+            total_a1a3 = sum(it.get("a1a3_kgco2e", 0) or 0 for it in items)
+            tr = len(items) + 3
+            ws.cell(row=tr, column=6, value="TOTAL").font = Font(bold=True, size=9)
+            tc = ws.cell(row=tr, column=8, value=round(total_a1a3, 1))
+            tc.font = Font(bold=True, size=10, color="065F46")
+            tc.fill = GREEN_CELL
+            tc.border = border
+            tc.alignment = Alignment(horizontal="center", vertical="center")
+            ws.row_dimensions[tr].height = 18
+
+        # ── Summary tab ───────────────────────────────────────────────────────
+        ws_sum = wb.create_sheet(title="Summary")
+
+        GROUP_COLOURS = {
+            "civil_structure":  "D1FAE5",
+            "masonry_plaster":  "DBEAFE",
+            "finishes":         "FCE7F3",
+            "envelope":         "FEF3C7",
+            "mep":              "EDE9FE",
+            "site_external":    "F5F5F4",
+            "other":            "F3F4F6",
+        }
+
+        SUM_COLS = [
+            ("Category",       24), ("Group",   20), ("Items", 8),
+            ("A1A3 (kgCO2e)", 18), ("A1A3 (tCO2e)", 14), ("Needs Factor", 13),
+        ]
+        for ci, (h, w) in enumerate(SUM_COLS, 1):
+            cell = ws_sum.cell(row=1, column=ci, value=h)
+            cell.fill      = TEAL_HDR
+            cell.font      = TEAL_FONT
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            cell.border    = border
+            ws_sum.column_dimensions[get_column_letter(ci)].width = w
+        ws_sum.row_dimensions[1].height = 28
+        ws_sum.freeze_panes = "A2"
+
+        cat_totals: dict = defaultdict(lambda: {"count": 0, "a1a3": 0.0, "group": "other"})
+        for item in details:
+            cat = item.get("category", "other")
+            cat_totals[cat]["count"] += 1
+            cat_totals[cat]["a1a3"]  += item.get("a1a3_kgco2e", 0) or 0
+            cat_totals[cat]["group"]  = TAXONOMY.get(cat, TAXONOMY["other"]).get("group", "other")
+
+        for ri2, (cat, t) in enumerate(sorted(cat_totals.items(), key=lambda x: -x[1]["a1a3"]), start=2):
+            group = t["group"]
+            nf = any(it.get("needs_factor") for it in details if it.get("category") == cat)
+            row_vals = [
+                cat,
+                GROUP_DISPLAY.get(group, group),
+                t["count"],
+                round(t["a1a3"], 1),
+                round(t["a1a3"] / 1000, 3),
+                "YES" if nf else "",
+            ]
+            gfill = PatternFill("solid", fgColor=GROUP_COLOURS.get(group, "F3F4F6"))
+            for ci, val in enumerate(row_vals, 1):
+                cell = ws_sum.cell(row=ri2, column=ci, value=val)
+                cell.border = border
+                cell.alignment = Alignment(vertical="center")
+                if ci == 1:
+                    cell.fill = gfill
+                    cell.font = Font(bold=True, size=9)
+                elif ci == 4 and t["a1a3"] > 0:
+                    cell.fill = GREEN_CELL
+                    cell.font = Font(bold=True, size=9, color="065F46")
+                elif ci == 6 and nf:
+                    cell.fill = PatternFill("solid", fgColor="FEF3C7")
+                    cell.font = Font(size=9, color="92400E")
+            ws_sum.row_dimensions[ri2].height = 16
+
+        buf = io.BytesIO()
+        wb.save(buf)
+        buf.seek(0)
+
+        fname = f"verification_{os.path.splitext(os.path.basename(file_path))[0]}_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
+        return send_file(buf, as_attachment=True, download_name=fname,
+                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    except Exception as e:
+        logger.error(f"Download error: {e}\n{traceback.format_exc()}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route('/api/coefficients', methods=['GET'])
+def get_coefficients():
+    """Return all emission factors and mix designs from coefficients.py."""
+    from engine.coefficients import EMISSION_FACTORS, CONCRETE_MIX_DESIGNS
+    return jsonify({
+        "factors": EMISSION_FACTORS,
+        "mix_designs": CONCRETE_MIX_DESIGNS,
+    })
+
+
+@app.route('/api/coefficients', methods=['PUT'])
+def update_coefficient():
+    """
+    Update a single emission factor at runtime.
+    Body: { "key": "cement", "value": 0.90 }
+    """
+    from engine import coefficients as coeff_module
+    data = request.get_json()
+    if not data or 'key' not in data or 'value' not in data:
+        return jsonify({"error": "Body must contain 'key' and 'value'"}), 400
+    key = data['key']
+    value = float(data['value'])
+    if key not in coeff_module.EMISSION_FACTORS:
+        return jsonify({"error": f"Unknown coefficient key: {key}"}), 404
+    coeff_module.EMISSION_FACTORS[key]['value'] = value
+    logger.info(f"Coefficient updated: {key} = {value}")
+    return jsonify({"updated": True, "key": key, "value": value})
+
+
+# ── Error handlers ────────────────────────────────────────────────────────────
 
 @app.errorhandler(413)
 def too_large(e):
