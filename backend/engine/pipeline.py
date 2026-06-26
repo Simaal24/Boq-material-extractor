@@ -13,7 +13,7 @@ import re
 from collections import defaultdict
 from typing import Optional
 
-from .taxonomy import TAXONOMY, validate_slug, get_calculator, GROUP_DISPLAY
+from .taxonomy import TAXONOMY, get_calculator, GROUP_DISPLAY, normalise_category as _normalise_category
 from .types import CarbonResult, WorkbenchRow, build_workbench_payload
 from .calculators import (
     ConcreteCalculator, SteelCalculator, MasonryCalculator,
@@ -52,38 +52,6 @@ _CALCULATOR_MAP: dict[str, BaseCalculator] = {
 
 def _get_calculator(category: str) -> BaseCalculator:
     return _CALCULATOR_MAP.get(category, _GENERIC)
-
-
-# ── Old-category → new-slug mapping (for legacy AI output) ────────────────────
-
-_LEGACY_TO_SLUG: dict[str, str] = {
-    "STRUCTURE_CONCRETE":     "concrete_structural",
-    "REINFORCEMENT_STEEL":    "rebar",
-    "STEEL_WORKS":            "structural_steel",
-    "MASONRY_WALL":           "masonry_block_concrete",
-    "PLASTERING_WORK":        "plaster_cement",
-    "FLOORING_TILE":          "flooring_vitrified",
-    "PAINTING_FINISHING":     "paint_interior",
-    "WATERPROOFING_MEMBRANE": "waterproofing",
-    "JOINERY_DOORS":          "glazing_window",
-    "GLAZING":                "glazing_facade",
-    "MEP_ELECTRICAL":         "mep_electrical",
-    "MEP_PLUMBING":           "mep_plumbing",
-    "FORMWORK_SHUTTERING":    "formwork",
-    "EXCAVATION_EARTHWORK":   "site_earthwork",
-    "OTHERS":                 "other",
-    "DEMOLITION":             "other",
-}
-
-
-def _normalise_category(raw: str) -> str:
-    """Map raw AI category string to a valid taxonomy slug."""
-    if raw in TAXONOMY:
-        return raw
-    upper = raw.upper()
-    if upper in _LEGACY_TO_SLUG:
-        return _LEGACY_TO_SLUG[upper]
-    return validate_slug(raw)
 
 
 # ── Post-extraction junk filter ──────────────────────────────────────────────

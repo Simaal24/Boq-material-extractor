@@ -19,26 +19,32 @@ CONCRETE_MIX_DESIGNS: dict[str, dict] = {
 DEFAULT_CONCRETE_GRADE = "M25"
 
 # ── Emission factors (kgCO2e per unit stated) ─────────────────────────────────
+# "source": "EDGE/IFC 2017" = pulled directly from the EDGE/IFC 2017 materials
+# database (confirmed by hand, 2026-06-25) — these are the only entries with a
+# checkable origin. Everything tagged "Unverified" previously carried a
+# confident-sounding label ("IFC 2019", "EDGE", "American EPD", "Estimate",
+# "Internal") that turned out to trace to no actual document anywhere in this
+# project's history — relabelled honestly pending one-by-one verification.
 EMISSION_FACTORS: dict[str, dict] = {
     # Concrete constituent materials
-    "cement":           {"value": 0.82,  "unit": "kgCO2e/kg",  "source": "IFC 2019"},
-    "fly_ash":          {"value": 0.016, "unit": "kgCO2e/kg",  "source": "IFC 2019"},
-    "ggbs":             {"value": 0.07,  "unit": "kgCO2e/kg",  "source": "IFC 2019"},
-    "sand":             {"value": 0.005, "unit": "kgCO2e/kg",  "source": "Internal"},
-    "aggregate":        {"value": 0.008, "unit": "kgCO2e/kg",  "source": "Internal"},
-    "admixture":        {"value": 0.5,   "unit": "kgCO2e/kg",  "source": "Estimate"},
+    "cement":           {"value": 0.91,  "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "fly_ash":          {"value": 0.64,  "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "ggbs":             {"value": 0.066, "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "sand":             {"value": 0.009, "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "aggregate":        {"value": 0.009, "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "admixture":        {"value": 0.5,   "unit": "kgCO2e/kg",  "source": "Unverified"},
     # Steel
-    "steel_rebar":      {"value": 2.6,   "unit": "kgCO2e/kg",  "source": "IFC 2019"},
-    "structural_steel": {"value": 2.6,   "unit": "kgCO2e/kg",  "source": "IFC 2019"},
+    "steel_rebar":      {"value": 2.6,   "unit": "kgCO2e/kg",  "source": "EDGE/IFC 2017"},
+    "structural_steel": {"value": 2.6,   "unit": "kgCO2e/kg",  "source": "Unverified"},
     # Masonry
-    "concrete_block":   {"value": 0.16,  "unit": "kgCO2e/kg",  "source": "IFC 2019"},
-    "aac_block":        {"value": 0.43,  "unit": "kgCO2e/kg",  "source": "EDGE"},
-    "clay_brick":       {"value": 0.24,  "unit": "kgCO2e/kg",  "source": "EDGE"},
-    "flyash_block":     {"value": 0.12,  "unit": "kgCO2e/kg",  "source": "Estimate"},
+    "concrete_block":   {"value": 0.16,  "unit": "kgCO2e/kg",  "source": "Unverified"},
+    "aac_block":        {"value": 0.43,  "unit": "kgCO2e/kg",  "source": "Unverified"},
+    "clay_brick":       {"value": 0.24,  "unit": "kgCO2e/kg",  "source": "Unverified"},
+    "flyash_block":     {"value": 0.12,  "unit": "kgCO2e/kg",  "source": "Unverified"},
     # Flooring
-    "vitrified_tile":   {"value": 0.68,  "unit": "kgCO2e/kg",  "source": "EDGE"},
-    "ceramic_tile":     {"value": 0.60,  "unit": "kgCO2e/kg",  "source": "EDGE"},
-    "granite":          {"value": 24.0,  "unit": "kgCO2e/m²",  "source": "American EPD"},
+    "vitrified_tile":   {"value": 0.68,  "unit": "kgCO2e/kg",  "source": "Unverified"},
+    "ceramic_tile":     {"value": 0.60,  "unit": "kgCO2e/kg",  "source": "Unverified"},
+    "granite":          {"value": 24.0,  "unit": "kgCO2e/m²",  "source": "Unverified"},
 }
 
 # ── Masonry physical properties ───────────────────────────────────────────────

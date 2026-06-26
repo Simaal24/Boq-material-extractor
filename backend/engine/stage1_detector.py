@@ -36,25 +36,10 @@ from .patterns import (
 
 logger = logging.getLogger(__name__)
 
-# Maps legacy UPPERCASE category names (from patterns.py helpers) to new taxonomy slugs
-_LEGACY_CATEGORY_MAP: dict[str, str] = {
-    "STRUCTURE_CONCRETE":     "concrete_structural",
-    "EXCAVATION_EARTHWORK":   "site_earthwork",
-    "REINFORCEMENT_STEEL":    "rebar",
-    "STEEL_WORKS":            "structural_steel",
-    "FORMWORK_SHUTTERING":    "formwork",
-    "MASONRY_WALL":           "masonry_block_concrete",
-    "PLASTERING_WORK":        "plaster_cement",
-    "FLOORING_TILE":          "flooring_vitrified",
-    "WATERPROOFING_MEMBRANE": "waterproofing",
-    "PAINTING_FINISHING":     "paint_interior",
-    "JOINERY_DOORS":          "glazing_window",
-    "GLAZING":                "glazing_facade",
-    "MEP_ELECTRICAL":         "mep_electrical",
-    "MEP_PLUMBING":           "mep_plumbing",
-    "DEMOLITION":             "other",
-    "OTHERS":                 "other",
-}
+# Single source of truth for legacy UPPERCASE category → taxonomy slug mapping
+# lives in taxonomy.py (LEGACY_TO_SLUG) — imported below as _LEGACY_CATEGORY_MAP
+# so the rest of this module doesn't need to change.
+from .taxonomy import LEGACY_TO_SLUG as _LEGACY_CATEGORY_MAP
 
 
 class Stage1EnhancedHeaderDetector:

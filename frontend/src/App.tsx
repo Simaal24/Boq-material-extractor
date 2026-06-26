@@ -3,7 +3,7 @@ import SDLogo from './assets/SDLogoNew.svg';
 import { WorkbenchProvider } from './context/WorkbenchContext';
 import WizardLanding from './pages/WizardLanding';
 import BoqUploadPage from './pages/BoqUploadPage';
-import MaterialLibrary from './pages/MaterialLibrary';
+import BoqBuilder from './pages/BoqBuilder';
 import LifecycleWorkbench from './pages/LifecycleWorkbench';
 import LcaReport from './pages/LcaReport';
 
@@ -47,7 +47,7 @@ function AppShell() {
           <Routes>
             <Route path="/" element={<WizardLanding />} />
             <Route path="/upload" element={<BoqUploadPage />} />
-            <Route path="/builder" element={<MaterialLibrary />} />
+            <Route path="/builder" element={<BoqBuilder />} />
             <Route path="/workbench" element={<LifecycleWorkbench />} />
             <Route path="/report" element={<LcaReport />} />
           </Routes>

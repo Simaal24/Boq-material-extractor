@@ -42,18 +42,9 @@ if not env_loaded:
 # Import our refactored engine modules
 from engine import (
     run_initial_analysis,
-    FileExtraction,
-    WorksheetExtraction,
     initialize_client,
     get_usage_stats,
-    generate_summary_dataframe,
-    run_complete_boq_processing,
-    generate_summary_file
 )
-from engine.data_structures import ExtractedLineItem, VerifiedHeader
-from engine.carbon_coefficients import CarbonCoefficientsManager
-from engine.carbon_calculation_service import CarbonCalculationService
-from engine.dynamic_coefficient_manager import DynamicCoefficientManager
 
 # Configure logging
 logging.basicConfig(
@@ -97,11 +88,6 @@ analysis_cache = {}
 
 # Cache for per-item extraction detail (populated by /api/process, consumed by /api/download-verification)
 items_cache: dict[str, list[dict]] = {}
-
-# Initialize Carbon Analysis components
-carbon_coefficients_manager = CarbonCoefficientsManager()
-dynamic_coeff_manager = DynamicCoefficientManager()
-carbon_service = None  # Will be initialized on first use
 
 # FIXED: Initialize Gemini client on startup with better error handling
 try:
@@ -378,528 +364,6 @@ def get_worksheets(file_id):
         logger.error(f"Worksheet retrieval error: {str(e)}")
         return jsonify({"error": f"Failed to get worksheets: {str(e)}"}), 500
 
-@app.route('/api/extract', methods=['POST'])
-def extract_boq():
-    """
-    Step 3: Main Extraction
-    Extracts BOQ data from selected worksheets using the complete orchestrator pipeline
-    """
-    try:
-        data = request.get_json()
-        
-        if not data or 'file_path' not in data or 'selected_worksheets' not in data:
-            return jsonify({"error": "Missing required parameters"}), 400
-        
-        file_path = data['file_path']
-        selected_worksheets = data['selected_worksheets']
-        
-        if not os.path.exists(file_path):
-            return jsonify({"error": "File not found"}), 404
-        
-        # FIXED: Check if Gemini client is available before processing
-        if not app.config['GEMINI_API_KEY']:
-            return jsonify({"error": "Gemini API key not configured. Please check your .env file."}), 500
-        
-        logger.info(f"🚀 Starting 3-stage BOQ extraction for sheets: {selected_worksheets}")
-        logger.info(f"📄 Processing file: {file_path}")
-        
-        # Run the complete BOQ processing pipeline using orchestrator
-        logger.info(f"🔄 Initializing async event loop for parallel processing...")
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            # OPTIMIZATION: Get cached analysis to pass to orchestrator
-            cached_analysis = analysis_cache.get(file_path)
-            if cached_analysis:
-                logger.info(f"🚀 Running complete BOQ processing pipeline with CACHED analysis...")
-            else:
-                logger.warning(f"⚠️ No cached analysis found, running without cache...")
-            
-            results = loop.run_until_complete(
-                run_complete_boq_processing(file_path, selected_worksheets, app.config['GEMINI_API_KEY'], cached_analysis)
-            )
-            logger.info(f"✅ BOQ processing pipeline completed")
-        finally:
-            loop.close()
-        
-        # Check if there was an error
-        if "error" in results:
-            return jsonify({"error": results["error"]}), 500
-        
-        # Extract results and statistics
-        extraction_results = results.get("extraction_results", {})
-        overall_stats = results.get("overall_stats", {})
-        
-        logger.info(f"📊 EXTRACTION RESULTS SUMMARY:")
-        logger.info(f"   📋 Sheets processed: {overall_stats.get('total_sheets_processed', 0)}/{overall_stats.get('total_sheets_requested', 0)}")
-        logger.info(f"   📊 Success rate: {overall_stats.get('processing_success_rate', 0):.1%}")
-        
-        # Format response for frontend
-        extracted_tables = []
-        total_rows = 0
-        
-        for sheet_name, sheet_result in extraction_results.items():
-            if "error" not in sheet_result:
-                data_items = sheet_result.get("data", [])
-                stats = sheet_result.get("stats", {})
-                
-                logger.info(f"   ✅ Sheet '{sheet_name}': {len(data_items)} items extracted")
-                
-                table_data = {
-                    "worksheet_name": sheet_name,
-                    "data_count": len(data_items),
-                    "stats": stats,
-                    "extraction_notes": f"Extracted {len(data_items)} items with 3-stage AI processing"
-                }
-                extracted_tables.append(table_data)
-                total_rows += len(data_items)
-            else:
-                logger.warning(f"   ❌ Sheet '{sheet_name}': {sheet_result.get('error', 'Unknown error')}")
-        
-        logger.info(f"✅ Extraction complete: {overall_stats.get('total_sheets_processed', 0)} sheets, {total_rows} total items")
-        
-        return jsonify({
-            "message": f"Successfully processed {overall_stats.get('total_sheets_processed', 0)} worksheets",
-            "extracted_tables": extracted_tables,
-            "total_rows": total_rows,
-            "overall_stats": overall_stats,
-            "extraction_data": extraction_results,  # Full data for verification step
-            "ready_for_verification": True
-        })
-        
-    except Exception as e:
-        logger.error(f"Extraction error: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Extraction failed: {str(e)}"}), 500
-
-@app.route('/api/verify', methods=['POST'])
-def verify_data():
-    """
-    Step 4: Verification & Correction
-    Placeholder for data verification and correction
-    """
-    try:
-        data = request.get_json()
-        
-        # This would integrate with the AI enrichment module
-        # For now, return a placeholder response
-        
-        return jsonify({
-            "message": "Data verification completed",
-            "verified_rows": data.get('row_count', 0),
-            "corrections_applied": 0,
-            "ready_for_summarization": True
-        })
-        
-    except Exception as e:
-        logger.error(f"Verification error: {str(e)}")
-        return jsonify({"error": f"Verification failed: {str(e)}"}), 500
-
-@app.route('/api/summarize', methods=['POST'])
-def summarize_results():
-    """
-    Step 5: Final Summarization
-    Generates material summary from verified BOQ data using orchestrator
-    """
-    try:
-        data = request.get_json()
-        
-        if not data:
-            return jsonify({"error": "No data provided"}), 400
-        
-        # Get the corrected/verified data from the frontend
-        corrected_data = data.get('verified_data', [])
-        
-        if not corrected_data:
-            return jsonify({"error": "No verified data provided"}), 400
-        
-        logger.info(f"📊 Generating summary for {len(corrected_data)} verified items")
-        logger.info(f"📊 Sample data: {corrected_data[0] if corrected_data else 'No data'}")
-        logger.info(f"📊 Data columns: {list(corrected_data[0].keys()) if corrected_data else 'No columns'}")
-        
-        # Sanitize corrected_data to ensure JSON serializable types
-        sanitized_data = []
-        for item in corrected_data:
-            sanitized_item = {}
-            for key, value in item.items():
-                # Convert pandas/numpy types to native Python types
-                if hasattr(value, 'item'):  # numpy/pandas scalar
-                    sanitized_item[key] = value.item()
-                elif pd.isna(value):  # Handle NaN values
-                    sanitized_item[key] = None
-                else:
-                    sanitized_item[key] = value
-            sanitized_data.append(sanitized_item)
-        
-        # Generate the summary Excel file using orchestrator
-        excel_file = generate_summary_file(sanitized_data)
-        
-        # For now, we'll save it temporarily and provide download info
-        # In a production app, you might store this in cloud storage
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        temp_filename = f"material_summary_{timestamp}.xlsx"
-        temp_path = os.path.join(app.config['UPLOAD_FOLDER'], temp_filename)
-        
-        # Save the BytesIO content to a temporary file
-        with open(temp_path, 'wb') as f:
-            f.write(excel_file.getvalue())
-        
-        # Calculate summary statistics (simplified - no amounts)
-        summary_groups = 0
-        total_quantity = 0.0
-        summary_df = pd.DataFrame()  # Initialize empty DataFrame
-        
-        if sanitized_data:
-            df = pd.DataFrame(sanitized_data)
-            summary_df = generate_summary_dataframe(df)
-            summary_groups = int(len(summary_df))  # All rows are material groups (no totals row)
-            
-            # Extract total quantity (convert to native Python types for JSON serialization)
-            if 'Quantity' in summary_df.columns:
-                qty_sum = summary_df['Quantity'].sum()
-                total_quantity = float(qty_sum) if not pd.isna(qty_sum) else 0.0
-        
-        logger.info(f"✅ Simplified summary generated: {summary_groups} material groups, {total_quantity} total quantity")
-        
-        # Convert summary DataFrame to JSON-serializable format for frontend display
-        summary_data = []
-        if not summary_df.empty:
-            summary_data = summary_df.to_dict('records')
-            logger.info(f"📊 Summary data for frontend: {len(summary_data)} records")
-        
-        return jsonify({
-            "message": "Simplified material summary generated successfully",
-            "summary_groups": summary_groups,
-            "total_quantity": total_quantity,
-            "input_rows": len(sanitized_data),
-            "ready_for_download": True,
-            "download_url": f"/api/download/{temp_filename}",
-            "file_name": temp_filename,
-            "summary_data": summary_data  # Add actual summary data for frontend
-        })
-        
-    except Exception as e:
-        logger.error(f"Summarization error: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Summarization failed: {str(e)}"}), 500
-
-@app.route('/api/download/<filename>', methods=['GET'])
-def download_file(filename):
-    """
-    Step 6: Download
-    Serves generated Excel files
-    """
-    try:
-        # Security check - ensure filename is safe
-        if not filename.endswith('.xlsx') or '..' in filename or '/' in filename:
-            return jsonify({"error": "Invalid filename"}), 400
-
-        file_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-
-        if not os.path.exists(file_path):
-            return jsonify({"error": "File not found"}), 404
-
-        # Serve the Excel file
-        return send_file(
-            file_path,
-            as_attachment=True,
-            download_name=filename,
-            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        )
-
-    except Exception as e:
-        logger.error(f"Download error: {str(e)}")
-        return jsonify({"error": f"Download failed: {str(e)}"}), 500
-
-@app.route('/api/carbon/calculate', methods=['POST'])
-def calculate_carbon():
-    """
-    Carbon Analysis: Calculate carbon emissions for BOQ summary data
-    """
-    global carbon_service
-
-    try:
-        data = request.get_json()
-
-        if not data or 'summary_data' not in data:
-            return jsonify({"error": "No summary data provided"}), 400
-
-        summary_data = data['summary_data']
-
-        logger.info(f"🌱 Calculating carbon emissions for {len(summary_data)} items")
-
-        # First pass: identify all concrete grades
-        concrete_grades = set()
-        has_items_without_grade = False
-
-        for item in summary_data:
-            category = item.get('Category', 'OTHERS')
-            if category == 'STRUCTURE_CONCRETE':
-                material = item.get('Material', '')
-                grade = item.get('Grade', '')
-
-                # Try to extract grade from material if not in Grade field
-                if not grade and material:
-                    import re
-                    match = re.search(r'M[-\s]?(\d{2})', material.upper())
-                    if match:
-                        grade = f"M{match.group(1)}"
-
-                if grade:
-                    concrete_grades.add(grade)
-                else:
-                    # Track if there are items without grade
-                    has_items_without_grade = True
-
-        # Add default grade if there are items without grade
-        # Use "M25 (Default)" to keep it separate from actual M25
-        if has_items_without_grade:
-            if 'M25' in concrete_grades:
-                # If M25 already exists, use a different key for default
-                concrete_grades.add('M25_DEFAULT')
-                logger.info(f"🌱 Adding M25_DEFAULT for items without grade (M25 already exists)")
-            else:
-                # If M25 doesn't exist, we can use M25 for both
-                concrete_grades.add('M25')
-                logger.info(f"🌱 Adding M25 as default for items without grade")
-
-        # Initialize concrete grade coefficients before creating service
-        if concrete_grades:
-            carbon_coefficients_manager.initialize_concrete_grades(list(concrete_grades))
-            logger.info(f"🌱 Initialized {len(concrete_grades)} concrete grades: {concrete_grades}")
-
-        # Initialize or update service with coefficients and dynamic manager
-        coefficients = carbon_coefficients_manager.get_coefficients()
-
-        if carbon_service is None:
-            # First time - create service
-            carbon_service = CarbonCalculationService(coefficients, dynamic_coeff_manager)
-            logger.info("🌱 Created new carbon calculation service")
-        else:
-            # Service exists - just update coefficients
-            carbon_service.update_coefficients(coefficients)
-            carbon_service.dynamic_manager = dynamic_coeff_manager
-            logger.info("🌱 Updated existing carbon calculation service with new coefficients")
-
-        # Calculate carbon for each item using new service
-        carbon_data = carbon_service.calculate_summary(summary_data)
-
-        # Calculate total emissions
-        total_carbon = sum(item.get("carbon", 0) for item in carbon_data)
-
-        logger.info(f"✅ Carbon calculation complete: {total_carbon / 1000:.2f} Ton CO₂e")
-
-        return jsonify({
-            "message": "Carbon emissions calculated successfully",
-            "carbon_data": carbon_data,
-            "total_carbon_kg": total_carbon,
-            "total_carbon_tons": total_carbon / 1000
-        })
-
-    except Exception as e:
-        logger.error(f"Carbon calculation error: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Carbon calculation failed: {str(e)}"}), 500
-
-@app.route('/api/carbon/coefficients', methods=['GET'])
-def get_carbon_coefficients():
-    """
-    Carbon Analysis: Get current carbon coefficients
-    """
-    try:
-        coefficients = carbon_coefficients_manager.get_coefficients()
-
-        return jsonify({
-            "message": "Coefficients retrieved successfully",
-            "coefficients": coefficients
-        })
-
-    except Exception as e:
-        logger.error(f"Error retrieving coefficients: {str(e)}")
-        return jsonify({"error": f"Failed to retrieve coefficients: {str(e)}"}), 500
-
-@app.route('/api/carbon/coefficients', methods=['POST'])
-def update_carbon_coefficients():
-    """
-    Carbon Analysis: Update carbon coefficients with user-provided values
-    """
-    global carbon_service
-
-    try:
-        data = request.get_json()
-
-        if not data or 'coefficients' not in data:
-            return jsonify({"error": "No coefficients provided"}), 400
-
-        new_coefficients = data['coefficients']
-
-        logger.info("🌱 Updating carbon coefficients")
-
-        # Update the coefficients in manager
-        success = carbon_coefficients_manager.update_coefficients(new_coefficients)
-
-        if success:
-            # Update service with new coefficients
-            if carbon_service is not None:
-                carbon_service.update_coefficients(new_coefficients)
-
-            return jsonify({
-                "message": "Coefficients updated successfully",
-                "coefficients": carbon_coefficients_manager.get_coefficients()
-            })
-        else:
-            return jsonify({"error": "Failed to update coefficients"}), 500
-
-    except Exception as e:
-        logger.error(f"Error updating coefficients: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Failed to update coefficients: {str(e)}"}), 500
-
-@app.route('/api/carbon/dynamic-coefficients/summary', methods=['GET'])
-def get_dynamic_coefficients_summary():
-    """
-    Get summary of all undefined items across all categories
-    """
-    try:
-        summary = dynamic_coeff_manager.get_all_summary()
-
-        return jsonify({
-            "message": "Dynamic coefficients summary retrieved successfully",
-            "summary": summary
-        })
-
-    except Exception as e:
-        logger.error(f"Error getting dynamic coefficients summary: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Failed to get summary: {str(e)}"}), 500
-
-
-@app.route('/api/carbon/dynamic-coefficients/<category>', methods=['GET'])
-def get_category_dynamic_coefficients(category):
-    """
-    Get all undefined items for a specific category (NOT aggregated)
-
-    Args:
-        category: BOQ category (e.g., "FLOORING_TILE", "MASONRY_WALL")
-
-    Returns:
-        Individual BOQ items that need coefficients, with their specific quantities
-    """
-    try:
-        category_data = dynamic_coeff_manager.get_category_items(category)
-
-        return jsonify({
-            "message": f"Dynamic coefficients for {category} retrieved successfully",
-            "data": category_data
-        })
-
-    except Exception as e:
-        logger.error(f"Error getting category dynamic coefficients: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Failed to get category coefficients: {str(e)}"}), 500
-
-
-@app.route('/api/carbon/dynamic-coefficients/<category>', methods=['POST'])
-def set_category_dynamic_coefficients(category):
-    """
-    Set user-defined coefficients for materials in a category
-
-    Request body:
-    {
-        "coefficients": {
-            "material_key": emission_factor_value,
-            ...
-        }
-    }
-    """
-    global carbon_service
-
-    try:
-        data = request.get_json()
-
-        if not data or 'coefficients' not in data:
-            return jsonify({"error": "No coefficients provided"}), 400
-
-        coefficients = data['coefficients']
-
-        logger.info(f"🔧 Setting dynamic coefficients for {category}: {len(coefficients)} materials")
-
-        # Set the coefficients
-        results = dynamic_coeff_manager.bulk_set_coefficients(category, coefficients)
-
-        # Export to standard coefficient structure
-        exported = dynamic_coeff_manager.export_to_coefficient_structure()
-
-        # Merge with main coefficients
-        current_coeffs = carbon_coefficients_manager.get_coefficients()
-
-        for coeff_category, cat_data in exported.items():
-            if coeff_category not in current_coeffs:
-                current_coeffs[coeff_category] = {}
-            if 'custom_materials' not in current_coeffs[coeff_category]:
-                current_coeffs[coeff_category]['custom_materials'] = {}
-
-            current_coeffs[coeff_category]['custom_materials'].update(
-                cat_data.get('custom_materials', {})
-            )
-
-        # Update coefficient manager
-        carbon_coefficients_manager.update_coefficients(current_coeffs)
-
-        # Update service if it exists
-        if carbon_service is not None:
-            carbon_service.update_coefficients(current_coeffs)
-            # Also update the dynamic manager reference
-            carbon_service.dynamic_manager = dynamic_coeff_manager
-
-        # Get updated category data
-        updated_data = dynamic_coeff_manager.get_category_undefined_materials(category)
-
-        return jsonify({
-            "message": f"Successfully updated {len(coefficients)} coefficients for {category}",
-            "results": results,
-            "updated_data": updated_data
-        })
-
-    except Exception as e:
-        logger.error(f"Error setting dynamic coefficients: {str(e)}")
-        logger.error(traceback.format_exc())
-        return jsonify({"error": f"Failed to set coefficients: {str(e)}"}), 500
-
-
-@app.route('/api/carbon/dynamic-coefficients/clear/<category>', methods=['DELETE'])
-def clear_category_dynamic_coefficients(category):
-    """
-    Clear all dynamic coefficients for a category
-    """
-    try:
-        dynamic_coeff_manager.clear_category(category)
-
-        return jsonify({
-            "message": f"Cleared all dynamic coefficients for {category}"
-        })
-
-    except Exception as e:
-        logger.error(f"Error clearing dynamic coefficients: {str(e)}")
-        return jsonify({"error": f"Failed to clear coefficients: {str(e)}"}), 500
-
-
-@app.route('/api/carbon/dynamic-coefficients/clear-all', methods=['DELETE'])
-def clear_all_dynamic_coefficients():
-    """
-    Clear all dynamic coefficients across all categories
-    """
-    try:
-        dynamic_coeff_manager.clear_all()
-
-        return jsonify({
-            "message": "Cleared all dynamic coefficients"
-        })
-
-    except Exception as e:
-        logger.error(f"Error clearing all dynamic coefficients: {str(e)}")
-        return jsonify({"error": f"Failed to clear all coefficients: {str(e)}"}), 500
-
 
 # ── New clean endpoints (Phase B6) ───────────────────────────────────────────
 
@@ -957,6 +421,45 @@ def process_boq():
     except Exception as e:
         logger.error(f"Process error: {e}\n{traceback.format_exc()}")
         return jsonify({"error": f"Processing failed: {str(e)}"}), 500
+
+
+@app.route('/api/marketplace/products', methods=['GET'])
+def marketplace_products():
+    """
+    Look up marketplace products for a BOQ row's category, with an optional
+    suggested best match scored against the row's material/grade text.
+
+    Query params: category (taxonomy slug, required), material, grade (both optional)
+    Response: { mapped, marketplace_category, marketplace_subcategory, products, suggestion }
+    """
+    from engine import marketplace as mp
+
+    category_slug = request.args.get('category', '')
+    material = request.args.get('material', '')
+    grade = request.args.get('grade', '') or None
+
+    mapping = mp.get_marketplace_category(category_slug)
+    if not mapping:
+        return jsonify({
+            "mapped": False,
+            "marketplace_category": None,
+            "marketplace_subcategory": None,
+            "products": [],
+            "suggestion": None,
+        })
+
+    strapi_category, strapi_subcategory = mapping
+    raw_products = mp.fetch_products_cached(strapi_category, strapi_subcategory)
+    products = [mp.normalize_product(p) for p in raw_products]
+    suggestion = mp.suggest_best_match(products, material, grade)
+
+    return jsonify({
+        "mapped": True,
+        "marketplace_category": strapi_category,
+        "marketplace_subcategory": strapi_subcategory,
+        "products": products,
+        "suggestion": suggestion,
+    })
 
 
 @app.route('/api/download-verification', methods=['GET'])

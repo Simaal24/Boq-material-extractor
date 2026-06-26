@@ -47,6 +47,12 @@ class WorkbenchRow:
     grade: Optional[str] = None
     # Individual BOQ line items that were consolidated into this row
     line_items: list = field(default_factory=list)
+    # Marketplace product overlay — set client-side when a row picks a catalogue
+    # product; never populated by the pipeline itself.
+    price: Optional[float] = None
+    price_unit: Optional[str] = None
+    product_name: Optional[str] = None
+    product_brand: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -64,6 +70,10 @@ class WorkbenchRow:
             "needs_factor":           self.needs_factor,
             "grade":                  self.grade,
             "line_items":             self.line_items,
+            "price":                  self.price,
+            "price_unit":             self.price_unit,
+            "product_name":           self.product_name,
+            "product_brand":          self.product_brand,
         }
 
 

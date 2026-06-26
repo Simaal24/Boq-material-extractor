@@ -71,21 +71,3 @@ export function applyEolInterventions(base: number, activeIds: string[]) {
   const factor = Math.max(0.05, 1 + delta);
   return { factor, value: base * factor };
 }
-
-export const LONG_LIVED_MATERIALS = new Set([
-  'Plain Cement Concrete (PCC)',
-  'M10 Concrete', 'M20 Concrete', 'M25 Concrete', 'M30 Concrete', 'M35 Concrete', 'M40 Concrete',
-  'TMT Rebar (Fe 500)', 'Structural Steel',
-  'Solid Concrete Block', 'AAC Block',
-  'Cement Plaster (12mm)',
-  'Granite Flooring', 'Marble Flooring',
-  'PCC Site Paving',
-  'Aluminium Window Frame',
-  'External Door',
-]);
-
-export function isLongLived(row: { mappedMaterial: string; sdCategory: string }): boolean {
-  if (LONG_LIVED_MATERIALS.has(row.mappedMaterial)) return true;
-  return ['Structural Concrete', 'Reinforcement & Structural Steel', 'Wall Blocks & Bricks']
-    .includes(row.sdCategory);
-}

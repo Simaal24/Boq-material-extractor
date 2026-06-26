@@ -415,6 +415,41 @@ TAXONOMY: dict[str, dict] = {
     },
 }
 
+# Maps legacy UPPERCASE category names (still produced by the rule-based Stage 1
+# pattern matcher in patterns.py) onto current taxonomy slugs. Single source —
+# both stage1_detector.py and pipeline.py import this rather than keeping their
+# own copies, which had drifted out of sync with each other.
+LEGACY_TO_SLUG: dict[str, str] = {
+    "STRUCTURE_CONCRETE":     "concrete_structural",
+    "EXCAVATION_EARTHWORK":   "site_earthwork",
+    "REINFORCEMENT_STEEL":    "rebar",
+    "STEEL_WORKS":            "structural_steel",
+    "FORMWORK_SHUTTERING":    "formwork",
+    "MASONRY_WALL":           "masonry_block_concrete",
+    "PLASTERING_WORK":        "plaster_cement",
+    "FLOORING_TILE":          "flooring_vitrified",
+    "WATERPROOFING_MEMBRANE": "waterproofing",
+    "PAINTING_FINISHING":     "paint_interior",
+    "JOINERY_DOORS":          "glazing_window",
+    "GLAZING":                "glazing_facade",
+    "MEP_ELECTRICAL":         "mep_electrical",
+    "MEP_PLUMBING":           "mep_plumbing",
+    "DEMOLITION":             "other",
+    "OTHERS":                 "other",
+}
+
+
+def normalise_category(raw: str) -> str:
+    """Map any raw category string — a valid slug, a legacy UPPERCASE name, or
+    anything else — onto a valid taxonomy slug. Falls back to 'other'."""
+    if raw in TAXONOMY:
+        return raw
+    upper = raw.upper()
+    if upper in LEGACY_TO_SLUG:
+        return LEGACY_TO_SLUG[upper]
+    return validate_slug(raw)
+
+
 VALID_SLUGS: list[str] = list(TAXONOMY.keys())
 
 GROUP_ORDER: list[str] = [
