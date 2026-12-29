@@ -52,7 +52,7 @@ from engine import (
 )
 from engine.data_structures import ExtractedLineItem, VerifiedHeader
 from engine.carbon_coefficients import CarbonCoefficientsManager
-from engine.carbon_calculation_service import CarbonCalculationService
+from engine.carbon_calculation_service import CarbonCalculationService, concrete_grade_key
 
 # Configure logging
 logging.basicConfig(
@@ -70,7 +70,13 @@ logging.getLogger('engine.pre_processor').setLevel(logging.INFO)
 
 # Initialize Flask app
 app = Flask(__name__)
-CORS(app)  # Enable CORS for frontend integration
+# Only the local frontend may call the API. Set FRONTEND_ORIGINS (comma separated) to change it.
+FRONTEND_ORIGINS = [
+    origin.strip() for origin in
+    os.getenv('FRONTEND_ORIGINS', 'http://localhost:5173,http://127.0.0.1:5173').split(',')
+    if origin.strip()
+]
+CORS(app, origins=FRONTEND_ORIGINS)
 
 # Configuration
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024  # 50MB max file size
@@ -79,11 +85,7 @@ app.config['GEMINI_API_KEY'] = os.getenv("GEMINI_API_KEY")
 
 # FIXED: Add debug logging to check if API key is loaded
 if app.config['GEMINI_API_KEY']:
-    logger.info(f"✅ Gemini API key loaded successfully (length: {len(app.config['GEMINI_API_KEY'])} chars)")
-    if app.config['GEMINI_API_KEY'].startswith("AIzaSy"):
-        logger.info("✅ API key format looks correct")
-    else:
-        logger.warning("⚠️ API key doesn't start with 'AIzaSy' - please verify it's correct")
+    logger.info("✅ Gemini API key loaded")
 else:
     logger.error("❌ GEMINI_API_KEY not found in environment variables!")
     logger.error("Please check that your .env file contains: GEMINI_API_KEY=your_actual_key")
@@ -118,6 +120,17 @@ def allowed_file(filename):
     """Check if the uploaded file has an allowed extension"""
     return '.' in filename and \
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
+
+def find_uploaded_file(file_path):
+    """
+    Return the path if it is an existing file inside the upload folder, else None.
+    The path comes from the browser, so it must not reach other files on this computer.
+    """
+    folder = os.path.realpath(app.config['UPLOAD_FOLDER'])
+    path = os.path.realpath(str(file_path))
+    if os.path.dirname(path) != folder or not os.path.isfile(path) or not allowed_file(path):
+        return None
+    return os.path.join(app.config['UPLOAD_FOLDER'], os.path.basename(path))
 
 def serialize_analysis_result(analysis_result):
     """Convert the analysis result to a JSON-serializable format"""
@@ -328,9 +341,9 @@ def get_worksheets(file_id):
     try:
         # In a production app, you'd retrieve this from a database
         # For now, we'll assume the file_id is the file path
-        file_path = file_id  # Simplified for demo
+        file_path = find_uploaded_file(os.path.join(app.config['UPLOAD_FOLDER'], os.path.basename(file_id)))
         
-        if not os.path.exists(file_path):
+        if not file_path:
             return jsonify({"error": "File not found"}), 404
         
         # OPTIMIZATION: Use cached analysis instead of re-running
@@ -385,10 +398,10 @@ def extract_boq():
         if not data or 'file_path' not in data or 'selected_worksheets' not in data:
             return jsonify({"error": "Missing required parameters"}), 400
         
-        file_path = data['file_path']
+        file_path = find_uploaded_file(data['file_path'])
         selected_worksheets = data['selected_worksheets']
         
-        if not os.path.exists(file_path):
+        if not file_path:
             return jsonify({"error": "File not found"}), 404
         
         # FIXED: Check if Gemini client is available before processing
@@ -400,6 +413,8 @@ def extract_boq():
         
         # Run the complete BOQ processing pipeline using orchestrator
         logger.info(f"🔄 Initializing async event loop for parallel processing...")
+        # The Gemini client is tied to one event loop, so each extraction needs a fresh one
+        initialize_client(app.config['GEMINI_API_KEY'])
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         try:
@@ -630,15 +645,7 @@ def calculate_carbon():
         for item in summary_data:
             category = item.get('Category', 'OTHERS')
             if category == 'STRUCTURE_CONCRETE':
-                material = item.get('Material', '')
-                grade = item.get('Grade', '')
-
-                # Try to extract grade from material if not in Grade field
-                if not grade and material:
-                    import re
-                    match = re.search(r'M[-\s]?(\d{2})', material.upper())
-                    if match:
-                        grade = f"M{match.group(1)}"
+                grade = concrete_grade_key(item.get('Material', ''), item.get('Grade', ''))
 
                 if grade:
                     concrete_grades.add(grade)
@@ -679,7 +686,9 @@ def calculate_carbon():
             "message": "Carbon emissions calculated successfully",
             "carbon_data": carbon_data,
             "total_carbon_kg": total_carbon,
-            "total_carbon_tons": total_carbon / 1000
+            "total_carbon_tons": total_carbon / 1000,
+            "not_counted": sum(1 for item in carbon_data if item["carbon_status"] == "not_counted"),
+            "assumed": sum(1 for item in carbon_data if item["carbon_status"] == "assumed")
         })
 
     except Exception as e:
@@ -768,4 +777,10 @@ if __name__ == '__main__':
         logger.warning("⚠️ Server starting WITHOUT Gemini AI (check .env file)")
         logger.warning("🔧 Place your .env file in the /backend/engine/ folder with: GEMINI_API_KEY=your_actual_key")
     
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    # Debug mode lets anyone who can reach the server run code on it, so it is off unless
+    # asked for, and the server only listens on this computer by default.
+    app.run(
+        debug=os.getenv('FLASK_DEBUG', '').lower() in ('1', 'true'),
+        host=os.getenv('HOST', '127.0.0.1'),
+        port=int(os.getenv('PORT', '5000'))
+    )

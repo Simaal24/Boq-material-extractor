@@ -283,6 +283,7 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
             logger.warning(f"🧠 STAGE 3: Processing {len(chunks)} chunks with line item extraction")
             
             tasks = []
+            task_inputs = []  # Kept so a failed task can still return its rows
             processed_chunks = 0
             total_items = 0
             
@@ -321,7 +322,7 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                 # If this chunk doesn't have its own header, inherit from parent
                 if not chunk_verified_header:
                     parent_chunk_id = parent_header_map.get(chunk.chunk_id)
-                    parent_header = verified_header_map.get(parent_chunk_id) if parent_chunk_id else None
+                    parent_header = verified_header_map.get(parent_chunk_id) if parent_chunk_id is not None else None
 
                     if parent_header and parent_chunk_id != chunk.chunk_id:  # Ensure we're not self-referencing
                         # Inherit from parent header
@@ -377,8 +378,8 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                         verified_header=header_context, 
                         chunk_items=chunk.items
                     ))
+                    task_inputs.append((chunk, header_context))
                     processed_chunks += 1
-                    total_items += len(chunk.items)
             
             if not tasks:
                 logger.warning(f"❌ STAGE 3: No tasks created for '{sheet_name}' - no chunks with valid header context")
@@ -405,6 +406,10 @@ async def run_extraction_pipeline(file_path: str, selected_sheets: List[str], ap
                 if isinstance(result, Exception):
                     logger.error(f"❌ STAGE 3: Task {i+1}/{len(tasks)} FAILED: {result}")
                     failed_tasks += 1
+                    chunk, header_context = task_inputs[i]
+                    processed_items.extend(stage3._create_enhanced_inheritance_fallback(
+                        {'chunk_id': chunk.chunk_id}, header_context, chunk.items, f"Extraction failed: {result}"
+                    ))
                     continue
                 
                 task_items = len(result) if result else 0
@@ -541,7 +546,10 @@ def generate_summary_file(corrected_data: List[Dict]) -> BytesIO:
         verification_df = data_df.copy()
         if len(corrected_data) > 0 and "Message" not in data_df.columns:
             # Add chunk header column
-            verification_df['Chunk_Header'] = verification_df.get('chunk_id', 'Unknown').apply(lambda x: f"Chunk {x}")
+            if 'chunk_id' in verification_df.columns:
+                verification_df['Chunk_Header'] = verification_df['chunk_id'].apply(lambda x: f"Chunk {x}")
+            else:
+                verification_df['Chunk_Header'] = 'Unknown'
 
             # Add inheritance status column
             verification_df['Inheritance_Status'] = verification_df.apply(

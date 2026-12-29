@@ -64,21 +64,31 @@ class Stage2EnhancedHeaderVerifier:
                 # Try to extract from the response
                 response_list = [verified_data] if isinstance(verified_data, dict) else []
             
+            # Match answers to headers by chunk_id. The AI can skip, repeat or invent
+            # entries, so every header we sent gets exactly one result.
+            answers = {}
             for item in response_list:
-                # Find corresponding header info
-                header_info = next((h for h in batch if h['chunk_id'] == item.get('chunk_id')), None)
+                if isinstance(item, dict):
+                    answers.setdefault(str(item.get('chunk_id')), item)
+
+            for header_info in batch:
+                item = answers.get(str(header_info['chunk_id']))
+                if item is None:
+                    logger.warning(f"⚠️ AI skipped the header at row {header_info.get('header_row')} - using the Stage 1 result")
+                    batch_results.extend(self._create_fallback_results([header_info]))
+                    continue
 
                 # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
-                ai_category = item.get('verified_category', 'OTHERS')
-                if ai_category and ai_category.upper() not in VALID_CATEGORIES:
+                ai_category = str(item.get('verified_category') or 'OTHERS').strip().upper()
+                if ai_category not in VALID_CATEGORIES:
                     logger.warning(f"⚠️ AI generated invalid category '{ai_category}' in Stage 2 - forcing to OTHERS")
                     logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
                     ai_category = "OTHERS"
 
                 batch_results.append(VerifiedHeader(
-                    chunk_id=item.get('chunk_id', 0),
-                    original_row_index=item.get('original_row_index', header_info['header_row'] if header_info else 0),
-                    header_text=header_info['header_text'] if header_info else '',
+                    chunk_id=header_info['chunk_id'],
+                    original_row_index=header_info.get('header_row', 0),
+                    header_text=header_info['header_text'],
                     verified_category=ai_category,
                     verified_material=item.get('verified_material', 'Mixed Materials'),
                     verification_status=item.get('verification_status', 'CONFIRMED'),
@@ -87,7 +97,7 @@ class Stage2EnhancedHeaderVerifier:
                     primary_activity=item.get('primary_activity', 'Unknown'),
                     material_grade=item.get('material_grade'),
                     ambiguity_resolved=item.get('ambiguity_resolved'),
-                    header_specifications=item.get('header_specifications', {})
+                    header_specifications=item.get('header_specifications') or header_info.get('header_specifications', {})
                 ))
                 
                 # Log ALL verifications and corrections

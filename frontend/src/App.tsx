@@ -1,11 +1,23 @@
-import React, { useState } from 'react';
-import axios from 'axios';
+import { useState } from 'react';
+import api from './api';
 import UploadComponent from './components/UploadComponent';
 import SheetSelectorComponent from './components/SheetSelectorComponent';
 import VerificationGridComponent from './components/VerificationGridComponent';
 import SummaryComponent from './components/SummaryComponent';
 import CarbonDashboard from './components/CarbonDashboard';
 import Spinner from './components/Spinner';
+
+// Explain why a row needs a person to check it, or return '' if it does not.
+const getReviewNote = (item: any): string => {
+  const quantity = String(item?.original_quantity ?? '').replace(/,/g, '').trim();
+  if (quantity && Number.isNaN(Number(quantity))) {
+    return `"${item.original_quantity}" is not a number, so this row is left out of the totals.`;
+  }
+  if (quantity && item?.processing_stage?.includes('FALLBACK')) {
+    return 'The AI gave no answer for this row, so its details come from the heading above.';
+  }
+  return '';
+};
 
 function App() {
   const [appState, setAppState] = useState('upload');
@@ -50,7 +62,7 @@ function App() {
     setAppState('processing');
 
     try {
-      const response = await axios.post('http://127.0.0.1:5000/api/extract', {
+      const response = await api.post<any>('/api/extract', {
         file_path: fileIdentifier,
         selected_worksheets: selectedSheets
       });
@@ -69,13 +81,14 @@ function App() {
               Material: item?.final_material || 'Mixed Materials',
               Grade: item?.extracted_grade || '',
               Specifications: item?.technical_specs || item?.extracted_dimensions || '',
-              Unit: item?.original_unit || 'Each', // Use original unit directly
+              Unit: item?.original_unit || '', // Use original unit directly
               Quantity: item?.original_quantity || '', // Use original quantity directly
               originalRow: item?.original_description || '',
               // Store all original data for verification
               originalData: item?.original_data || {},
               rowIndex: item?.original_row_index || index,
-              worksheetName: sheetName  // Add worksheet name
+              worksheetName: sheetName,  // Add worksheet name
+              reviewNote: getReviewNote(item)
             }));
 
             if (items.length > 0) {
@@ -94,7 +107,7 @@ function App() {
       const allItems = sheets.flatMap(sheet => sheet.items);
 
       // Generate summary automatically
-      const summaryResponse = await axios.post('http://127.0.0.1:5000/api/summarize', {
+      const summaryResponse = await api.post<any>('/api/summarize', {
         verified_data: allItems
       });
 
@@ -116,7 +129,7 @@ function App() {
     setAppState('processing');
 
     try {
-      const response = await axios.post('http://127.0.0.1:5000/api/summarize', {
+      const response = await api.post<any>('/api/summarize', {
         verified_data: correctedData
       });
 

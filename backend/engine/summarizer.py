@@ -12,6 +12,8 @@ from typing import Dict, List, Tuple, Optional
 from collections import defaultdict
 import re
 
+from .units import parse_quantity
+
 logger = logging.getLogger(__name__)
 
 # Valid categories from patterns.py
@@ -528,6 +530,7 @@ class FixedBOQSummarizer:
             'Material': 'Material', 
             'Unit': 'Unit',
             'Grade': 'Grade',
+            'Specification': 'Specification',
             'Quantity': 'Quantity'
         }
         
@@ -537,6 +540,7 @@ class FixedBOQSummarizer:
             'Material': ['Material', 'material', 'MATERIAL', 'final_material', 'Stage3_Final_Material'],
             'Unit': ['Unit', 'unit', 'UNIT', 'original_unit', 'Original_Unit'],
             'Grade': ['Grade', 'grade', 'GRADE', 'extracted_grade', 'Stage3_Extracted_Grade'],
+            'Specification': ['Specification', 'Specifications', 'extracted_dimensions'],
             'Quantity': ['Quantity', 'quantity', 'QUANTITY', 'original_quantity', 'Original_Quantity']
         }
         
@@ -564,7 +568,7 @@ class FixedBOQSummarizer:
         # If we don't have the basic columns, return empty summary
         if 'Category' not in available_cols or 'Material' not in available_cols:
             logger.error("❌ Cannot create summary - missing Category or Material columns")
-            return pd.DataFrame(columns=['Category', 'Material', 'Unit', 'Grade', 'Quantity'])
+            return pd.DataFrame(columns=['Category', 'Material', 'Unit', 'Grade', 'Specification', 'Quantity'])
         
         # Select and clean the data
         working_df = df.copy()
@@ -578,17 +582,21 @@ class FixedBOQSummarizer:
             working_df['Grade'] = ''
             available_cols['Grade'] = 'Grade'
             
+        if 'Specification' not in available_cols:
+            working_df['Specification'] = ''
+            available_cols['Specification'] = 'Specification'
+
         if 'Quantity' not in available_cols:
             working_df['Quantity'] = 0
             available_cols['Quantity'] = 'Quantity'
         
         # Convert quantity to numeric
-        working_df[available_cols['Quantity']] = pd.to_numeric(
-            working_df[available_cols['Quantity']], errors='coerce'
-        ).fillna(0)
+        working_df[available_cols['Quantity']] = working_df[
+            available_cols['Quantity']
+        ].apply(lambda value: parse_quantity(value) or 0.0)
         
         # Clean empty/null values
-        for col in ['Category', 'Material', 'Unit', 'Grade']:
+        for col in ['Category', 'Material', 'Unit', 'Grade', 'Specification']:
             if col in available_cols:
                 working_df[available_cols[col]] = working_df[available_cols[col]].fillna('').astype(str)
 
@@ -602,12 +610,18 @@ class FixedBOQSummarizer:
             if invalid_count > 0:
                 logger.warning(f"⚠️ Found and fixed {invalid_count} rows with invalid categories")
 
-        # Group by Category, Material, Unit, Grade and sum quantities
+        # Wall and plaster thickness changes the carbon result, so keep those apart.
+        # Other categories do not use it, and splitting them would only add rows.
+        uses_thickness = working_df[available_cols['Category']].isin(['MASONRY_WALL', 'PLASTERING_WORK'])
+        working_df.loc[~uses_thickness, available_cols['Specification']] = ''
+
+        # Group by Category, Material, Unit, Grade, Specification and sum quantities
         group_cols = [
             available_cols['Category'],
             available_cols['Material'], 
             available_cols['Unit'],
-            available_cols['Grade']
+            available_cols['Grade'],
+            available_cols['Specification']
         ]
         
         logger.info(f"📊 Grouping by: {group_cols}")
@@ -622,6 +636,7 @@ class FixedBOQSummarizer:
             available_cols['Material']: 'Material',
             available_cols['Unit']: 'Unit', 
             available_cols['Grade']: 'Grade',
+            available_cols['Specification']: 'Specification',
             available_cols['Quantity']: 'Quantity'
         })
         

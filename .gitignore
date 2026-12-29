@@ -1,1 +1,8 @@
 backend/engine/.env
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Uploaded BOQs and generated summaries
+temp_uploads/

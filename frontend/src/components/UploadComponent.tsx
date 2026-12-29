@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import axios from 'axios';
+import api from '../api';
 
 interface UploadComponentProps {
   onUploadSuccess: (data: any) => void;
@@ -29,7 +29,7 @@ const UploadComponent: React.FC<UploadComponentProps> = ({ onUploadSuccess }) =>
       formData.append('file', file);
       
       // Make API call to backend
-      const response = await axios.post('http://127.0.0.1:5000/api/upload', formData, {
+      const response = await api.post('/api/upload', formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
         },

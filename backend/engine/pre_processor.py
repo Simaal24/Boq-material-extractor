@@ -22,6 +22,8 @@ import requests
 from datetime import datetime
 import time
 
+from .gemini_client import get_model_name
+
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -145,7 +147,7 @@ class AdvancedBOQExtractor:
             self.ai_enabled = False
         else:
             # Updated API URL to use the correct endpoint and model
-            self.base_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+            self.base_url = f"https://generativelanguage.googleapis.com/v1beta/models/{get_model_name()}:generateContent"
             self.cache = {}  # Simple cache to avoid duplicate API calls
             
             # API call counter
@@ -855,10 +857,11 @@ class AdvancedBOQExtractor:
             return None
             
         # Prepare the API request
-        url = f"{self.base_url}?key={self.api_key}"
+        url = self.base_url
         
         headers = {
             'Content-Type': 'application/json',
+            'x-goog-api-key': self.api_key,  # In a header so it never ends up in logged URLs
         }
         
         payload = {
@@ -875,7 +878,7 @@ class AdvancedBOQExtractor:
                 "temperature": 0.1,
                 "topK": 1,
                 "topP": 1,
-                "maxOutputTokens": 1024,
+                "maxOutputTokens": 8192,
             }
         }
         

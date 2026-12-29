@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import * as XLSX from 'xlsx';
 
 interface ExtractedItem {
-  id: number;
+  id: string;
   Category: string;
   Material: string;
   Grade: string;
@@ -12,6 +12,7 @@ interface ExtractedItem {
   originalRow: string;
   originalData: any;
   rowIndex: number;
+  reviewNote?: string;
 }
 
 interface SheetData {
@@ -129,7 +130,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
   };
 
   const downloadExcel = () => {
-    const exportData = rowData.map(item => ({
+    const exportData: Record<string, string>[] = rowData.map(item => ({
       Category: item.Category,
       Material: item.Material,
       Grade: item.Grade,
@@ -153,6 +154,8 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
     XLSX.writeFile(wb, fileName);
   };
 
+  const rowsToReview = rowData.filter(item => item.reviewNote).length;
+
   // Check for empty data in both data structures
   const hasData = (extractionData?.sheets && extractionData.sheets.length > 0) || 
                   (extractionData?.items && extractionData.items.length > 0);
@@ -170,6 +173,11 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
     <div className="w-full">
       <h2 className="text-3xl font-bold text-gray-800 mb-2 text-center">Verify Extracted Data</h2>
       <p className="text-gray-500 mb-4 text-center">Review and correct the extracted items below.</p>
+      {rowsToReview > 0 && (
+        <p role="status" className="mb-4 text-center text-sm text-amber-900">
+          Rows to check: {rowsToReview}. The reason is shown under each description.
+        </p>
+      )}
       
       {/* Legend */}
       <div className="flex justify-center mb-4">
@@ -220,7 +228,7 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
                       Worksheet: {sheet.name}
                     </td>
                   </tr>
-                  {sheet.items.map((row, rowIndex) => (
+                  {sheet.items.map(row => (
                     <tr key={row.id} className="hover:bg-gray-50">
                       <td className="px-4 py-4 whitespace-nowrap">
                         <select 
@@ -284,8 +292,11 @@ const VerificationGridComponent: React.FC<VerificationGridProps> = ({ extraction
                           title="Original quantity from BOQ file"
                         />
                       </td>
-                      <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 max-w-xs truncate" title={row.originalRow}>
-                        {row.originalRow}
+                      <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 max-w-xs" title={row.originalRow}>
+                        <div className="truncate">{row.originalRow}</div>
+                        {row.reviewNote && (
+                          <p className="text-xs text-amber-800 whitespace-normal">{row.reviewNote}</p>
+                        )}
                       </td>
                     </tr>
                   ))}

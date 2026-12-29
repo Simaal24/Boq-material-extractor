@@ -9,6 +9,7 @@ import asyncio
 import time
 import json
 import logging
+import os
 import threading
 from typing import Optional, Dict, Any
 
@@ -19,6 +20,14 @@ except ImportError:
     raise
 
 logger = logging.getLogger(__name__)
+
+# Google retires models regularly. Set GEMINI_MODEL in .env to switch without a code change.
+DEFAULT_MODEL = "gemini-3.6-flash"
+
+
+def get_model_name() -> str:
+    return os.getenv("GEMINI_MODEL", "").strip() or DEFAULT_MODEL
+
 
 class RateLimiter:
     """Rate limiter for Gemini API - ULTRA-CONSERVATIVE for low quotas"""
@@ -84,7 +93,7 @@ class GeminiClient:
         ]
         
         self.model = genai.GenerativeModel(
-            'gemini-2.5-flash',
+            get_model_name(),
             generation_config=genai.GenerationConfig(
                 temperature=0.1,  # Low temperature for consistent results
                 max_output_tokens=8192,

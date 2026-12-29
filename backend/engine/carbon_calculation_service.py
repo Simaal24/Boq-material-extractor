@@ -13,8 +13,28 @@ Design Principles:
 from typing import Dict, List, Any, Optional, Protocol
 from dataclasses import dataclass
 import logging
+import re
+
+from .emission_coefficients import CONCRETE_MIX_DESIGNS, DEFAULT_CONCRETE_GRADE
+from .units import convert, parse_quantity
 
 logger = logging.getLogger(__name__)
+
+
+# Every result carries metadata['status'] and metadata['notes']:
+#   calculated  - worked out from the row's own details
+#   assumed     - counted, but a default was used (the note says which)
+#   not_counted - left out of the total, because guessing could be badly wrong
+CALCULATED, ASSUMED, NOT_COUNTED = "calculated", "assumed", "not_counted"
+
+
+def concrete_grade_key(material: str, grade: str = "") -> Optional[str]:
+    """Return a grade such as "M25" or "M7.5" from the grade or material text, or None."""
+    for text in (grade, material):
+        match = re.search(r"\bM[\s-]*(\d+(?:\.\d+)?)", str(text or "").upper())
+        if match:
+            return f"M{match.group(1)}"
+    return None
 
 
 # ============================================================================
@@ -70,6 +90,29 @@ class MaterialCalculator(Protocol):
 # ============================================================================
 # Concrete Calculator
 # ============================================================================
+
+def _status(notes: List[str]) -> Dict[str, Any]:
+    return {'status': ASSUMED if notes else CALCULATED, 'notes': notes}
+
+
+def _not_counted(category: str, material: str, quantity: float, unit: str, reason: str) -> CarbonResult:
+    logger.warning(f"⚠️ Not counted: {category} / {material} ({quantity} {unit}): {reason}")
+    return CarbonResult(
+        category=category, material=material, quantity=quantity, unit=unit,
+        total_carbon_kg=0.0, breakdown={},
+        metadata={'status': NOT_COUNTED, 'notes': [reason], 'error': reason}
+    )
+
+
+def _to_base(quantity: float, unit: str, expected: str) -> tuple[float, Optional[str]]:
+    """Convert to the base unit of `expected`. Returns (value, problem)."""
+    dimension, value = convert(quantity, unit)
+    if dimension is None:
+        return 0.0, f"Unit {unit!r} is not recognised" if str(unit or '').strip() else "The unit is missing"
+    if dimension != expected:
+        return 0.0, f"Expected a {expected} unit but found {unit!r}"
+    return value, None
+
 
 class ConcreteCalculator:
     """
@@ -185,14 +228,16 @@ class ConcreteCalculator:
         Returns:
             CarbonResult with detailed breakdown
         """
-        # Extract grade - check metadata first, then material description
-        grade = None
-        if metadata and metadata.get('Grade'):
-            grade = metadata.get('Grade').upper().strip()
-            logger.info(f"Using grade from metadata: {grade}")
+        volume_cum, problem = _to_base(quantity, unit, 'volume')
+        if problem:
+            return _not_counted(self.CATEGORY, material, quantity, unit, problem)
 
+        notes = []
+        stated_grade = str((metadata or {}).get('Grade') or '').strip()
+        grade = concrete_grade_key(material, stated_grade)
         if not grade:
             grade = self._extract_grade(material, coefficients)
+            notes.append(f"No M grade found{f' in {stated_grade!r}' if stated_grade else ''}, so {self.default_grade} was used")
 
         # Get grade data
         concrete_coeffs = coefficients.get('Concrete', {})
@@ -200,18 +245,17 @@ class ConcreteCalculator:
 
         if not grade_data:
             logger.error(f"No coefficient data found for grade {grade}")
-            return CarbonResult(
-                category=self.CATEGORY,
-                material=material,
-                quantity=quantity,
-                unit=unit,
-                total_carbon_kg=0.0,
-                breakdown={},
-                metadata={'error': f'No data for grade {grade}'}
-            )
+            return _not_counted(self.CATEGORY, material, quantity, unit, f'No data for grade {grade}')
+
+        # Grades without a mix design start as a copy of the default mix. Say so until
+        # someone enters real quantities for that grade.
+        default_mix = CONCRETE_MIX_DESIGNS[DEFAULT_CONCRETE_GRADE]
+        base_grade = grade.replace('_DEFAULT', '')
+        if base_grade not in CONCRETE_MIX_DESIGNS and grade_data.get('cementitious_total') == default_mix['cementitious_material']:
+            notes.append(f"No mix design for {base_grade}, so {DEFAULT_CONCRETE_GRADE} was used. Edit the {base_grade} mix to correct it")
 
         # Build components and calculate
-        components, breakdown = self._build_components(grade_data, quantity)
+        components, breakdown = self._build_components(grade_data, volume_cum)
 
         # Sum total emissions
         total_carbon = sum(breakdown.values())
@@ -227,7 +271,8 @@ class ConcreteCalculator:
                 'grade': grade,
                 'replacement_type': grade_data.get('replacement_type'),
                 'replacement_percentage': grade_data.get('replacement_percentage'),
-                'cementitious_total': grade_data.get('cementitious_total')
+                'cementitious_total': grade_data.get('cementitious_total'),
+                **_status(notes)
             }
         )
 
@@ -248,20 +293,6 @@ class SteelCalculator:
     """
 
     CATEGORY = "REINFORCEMENT_STEEL"
-
-    def _convert_to_kg(self, quantity: float, unit: str) -> float:
-        """Convert quantity to kg based on unit."""
-        unit_upper = unit.upper().strip()
-
-        if unit_upper in ['MT', 'METRIC TON', 'METRIC TONS', 'T']:
-            # Convert MT to kg
-            return quantity * 1000
-        elif unit_upper in ['KG', 'KILOGRAM', 'KILOGRAMS']:
-            # Already in kg
-            return quantity
-        else:
-            logger.warning(f"Unknown unit '{unit}' for steel, treating as kg")
-            return quantity
 
     def calculate(
         self,
@@ -291,7 +322,9 @@ class SteelCalculator:
         emission_factor = steel_data.get('emissionFactor', 2.6)
 
         # Convert quantity to kg
-        quantity_kg = self._convert_to_kg(quantity, unit)
+        quantity_kg, problem = _to_base(quantity, unit, 'mass')
+        if problem:
+            return _not_counted(self.CATEGORY, material, quantity, unit, problem)
 
         # Calculate emission in kg CO₂e
         total_carbon_kg = quantity_kg * emission_factor
@@ -311,7 +344,8 @@ class SteelCalculator:
             metadata={
                 'emission_factor': emission_factor,
                 'quantity_kg': quantity_kg,
-                'total_carbon_tons': total_carbon_tons
+                'total_carbon_tons': total_carbon_tons,
+                **_status([])
             }
         )
 
@@ -328,20 +362,6 @@ class SteelWorksCalculator:
     """
 
     CATEGORY = "STEEL_WORKS"
-
-    def _convert_to_kg(self, quantity: float, unit: str) -> float:
-        """Convert quantity to kg based on unit."""
-        unit_upper = unit.upper().strip()
-
-        if unit_upper in ['MT', 'METRIC TON', 'METRIC TONS', 'T']:
-            # Convert MT to kg
-            return quantity * 1000
-        elif unit_upper in ['KG', 'KILOGRAM', 'KILOGRAMS']:
-            # Already in kg
-            return quantity
-        else:
-            logger.warning(f"Unknown unit '{unit}' for steel works, treating as kg")
-            return quantity
 
     def calculate(
         self,
@@ -371,7 +391,9 @@ class SteelWorksCalculator:
         emission_factor = steel_data.get('emissionFactor', 2.6)
 
         # Convert quantity to kg
-        quantity_kg = self._convert_to_kg(quantity, unit)
+        quantity_kg, problem = _to_base(quantity, unit, 'mass')
+        if problem:
+            return _not_counted(self.CATEGORY, material, quantity, unit, problem)
 
         # Calculate emission in kg CO₂e
         total_carbon_kg = quantity_kg * emission_factor
@@ -391,7 +413,8 @@ class SteelWorksCalculator:
             metadata={
                 'emission_factor': emission_factor,
                 'quantity_kg': quantity_kg,
-                'total_carbon_tons': total_carbon_tons
+                'total_carbon_tons': total_carbon_tons,
+                **_status([])
             }
         )
 
@@ -455,6 +478,11 @@ class MasonryCalculator:
             logger.info(f"📐 Extracted thickness from '{spec_text or grade}': {thickness_mm}mm = {thickness_m}m")
             return thickness_m
 
+        # A single thickness, e.g. "200 mm" or "230mm thick"
+        single = re.search(r'(\d+)\s*mm\b', f"{spec_text} {grade or ''}", re.IGNORECASE)
+        if single:
+            return int(single.group(1)) / 1000.0
+
         logger.warning(f"⚠️ No thickness found in specification '{spec_text}' or grade '{grade}', using default")
         return None
 
@@ -495,13 +523,24 @@ class MasonryCalculator:
             grade = metadata.get('Grade', '')
             thickness_m = self._extract_thickness_from_specification(specification, grade)
 
+        notes = []
+        if not re.search(r'concrete|solid', material or '', re.IGNORECASE):
+            notes.append(f"Concrete block figures were used for {material or 'this masonry'}")
+
+        # Masonry is measured by area (needs a thickness) or directly by volume
+        dimension, base_quantity = convert(quantity, unit)
+        if dimension not in ('area', 'volume'):
+            _, problem = _to_base(quantity, unit, 'area')
+            return _not_counted(self.CATEGORY, material, quantity, unit, problem)
+
         # Use default if extraction failed
-        if thickness_m is None:
+        if dimension == 'area' and thickness_m is None:
             thickness_m = default_thickness
+            notes.append(f"No wall thickness found, so {default_thickness * 1000:.0f} mm was used")
             logger.info(f"📐 Using default thickness: {thickness_m}m ({thickness_m * 1000}mm)")
 
-        # Step 1: Convert sqm to m3
-        volume_m3 = quantity * thickness_m
+        # Step 1: Get the volume in m3
+        volume_m3 = base_quantity * thickness_m if dimension == 'area' else base_quantity
 
         # Step 2: Convert m3 to kg
         weight_kg = volume_m3 * density
@@ -510,7 +549,7 @@ class MasonryCalculator:
         total_carbon_kg = weight_kg * emission_factor
 
         logger.info(
-            f"🧱 Masonry calculation: {quantity} sqm × {thickness_m}m = {volume_m3:.3f} m3 "
+            f"🧱 Masonry calculation: {quantity} {unit} = {volume_m3:.3f} m3 "
             f"× {density} kg/m3 = {weight_kg:.2f} kg × {emission_factor} = {total_carbon_kg:.2f} kg CO₂e"
         )
 
@@ -526,7 +565,8 @@ class MasonryCalculator:
                 'volume_m3': volume_m3,
                 'weight_kg': weight_kg,
                 'density': density,
-                'emission_factor': emission_factor
+                'emission_factor': emission_factor,
+                **_status(notes)
             }
         )
 
@@ -598,7 +638,7 @@ class PlasteringCalculator:
         import re
 
         # Pattern to match mix ratio like "1:4", "1 : 6", "1:6"
-        ratio_pattern = r'1\s*:\s*([46])'
+        ratio_pattern = r'\b1\s*:\s*([46])\b'
 
         # Search in grade first
         grade_text = grade or ""
@@ -642,6 +682,13 @@ class PlasteringCalculator:
             sand_kg = data["sand_kg"]
             logger.info(f"🎨 Found material data for {lookup_key}: Cement={cement_kg} kg/sqm, Sand={sand_kg} kg/sqm")
             return cement_kg, sand_kg
+
+        # Quantities grow in proportion to thickness, so scale the nearest listed one
+        same_mix = [d for d in material_data.values() if d.get("mix_ratio") == mix_ratio and d.get("thickness_mm")]
+        if same_mix and thickness_mm > 0:
+            nearest = min(same_mix, key=lambda d: abs(d["thickness_mm"] - thickness_mm))
+            scale = thickness_mm / nearest["thickness_mm"]
+            return nearest["cement_kg"] * scale, nearest["sand_kg"] * scale
 
         logger.warning(f"⚠️ No material data found for {lookup_key}")
         return 0, 0
@@ -689,6 +736,18 @@ class PlasteringCalculator:
             thickness_mm = self._extract_thickness_mm(specification, grade)
             mix_ratio = self._extract_mix_ratio(grade, specification)
 
+        area_sqm, problem = _to_base(quantity, unit, 'area')
+        if problem:
+            return _not_counted(self.CATEGORY, material, quantity, unit, problem)
+
+        notes = []
+        if 'gypsum' in (material or '').lower():
+            notes.append("Cement plaster figures were used for gypsum plaster")
+        if thickness_mm is None:
+            notes.append(f"No plaster thickness found, so {default_thickness_mm} mm was used")
+        if mix_ratio is None:
+            notes.append(f"No 1:4 or 1:6 mix found, so {default_mix_ratio} was used")
+
         # Use defaults if extraction failed
         if thickness_mm is None:
             thickness_mm = default_thickness_mm
@@ -705,19 +764,12 @@ class PlasteringCalculator:
 
         if cement_kg_per_sqm == 0 and sand_kg_per_sqm == 0:
             logger.error(f"❌ No material data available for {thickness_mm}mm {mix_ratio}")
-            return CarbonResult(
-                category=self.CATEGORY,
-                material=material,
-                quantity=quantity,
-                unit=unit,
-                total_carbon_kg=0.0,
-                breakdown={},
-                metadata={'error': f'No material data for {thickness_mm}mm {mix_ratio}'}
-            )
+            return _not_counted(self.CATEGORY, material, quantity, unit,
+                                f'No material data for {thickness_mm}mm {mix_ratio}')
 
         # Calculate total kg
-        total_cement_kg = quantity * cement_kg_per_sqm
-        total_sand_kg = quantity * sand_kg_per_sqm
+        total_cement_kg = area_sqm * cement_kg_per_sqm
+        total_sand_kg = area_sqm * sand_kg_per_sqm
 
         # Calculate emissions
         cement_emission = total_cement_kg * cement_emission_factor
@@ -745,7 +797,8 @@ class PlasteringCalculator:
                 'cement_kg': total_cement_kg,
                 'sand_kg': total_sand_kg,
                 'cement_emission_factor': cement_emission_factor,
-                'sand_emission_factor': sand_emission_factor
+                'sand_emission_factor': sand_emission_factor,
+                **_status(notes)
             }
         )
 
@@ -773,32 +826,6 @@ class FlooringCalculator:
     """
 
     CATEGORY = "FLOORING_TILE"
-
-    def _convert_to_sqm(self, quantity: float, unit: str, default_width_m: float = 0.1) -> float:
-        """
-        Convert quantity to sqm based on unit.
-
-        Args:
-            quantity: Quantity value
-            unit: Unit of measurement
-            default_width_m: Default width in meters for RMT conversion
-
-        Returns:
-            float: Area in sqm
-        """
-        unit_upper = unit.upper().strip()
-
-        if unit_upper in ['SQM', 'SQ.M', 'M2', 'SQUARE M', 'SQ M']:
-            # Already in sqm
-            return quantity
-        elif unit_upper in ['RMT', 'RM', 'RUNNING M', 'RUNNING METER', 'R.M']:
-            # Convert RMT to sqm
-            area_sqm = quantity * default_width_m
-            logger.info(f"🏠 Converted {quantity} RMT × {default_width_m}m width = {area_sqm} sqm")
-            return area_sqm
-        else:
-            logger.warning(f"⚠️ Unknown unit '{unit}' for flooring, treating as sqm")
-            return quantity
 
     def _detect_material_type(self, material: str) -> str:
         """
@@ -850,10 +877,20 @@ class FlooringCalculator:
         default_width_m = flooring_coeffs.get('default_rmt_width', 0.1)
 
         # Convert to sqm if needed
-        area_sqm = self._convert_to_sqm(quantity, unit, default_width_m)
+        notes = []
+        dimension, base_quantity = convert(quantity, unit)
+        if dimension == 'length':
+            area_sqm = base_quantity * default_width_m
+            notes.append(f"Measured by length, so a width of {default_width_m * 1000:.0f} mm was used")
+        else:
+            area_sqm, problem = _to_base(quantity, unit, 'area')
+            if problem:
+                return _not_counted(self.CATEGORY, material, quantity, unit, problem)
 
         # Detect material type
         material_type = self._detect_material_type(material)
+        if material_type == 'vitrified_tiles' and 'vitri' not in (material or '').lower():
+            notes.append(f"Vitrified tile figures were used for {material or 'this flooring'}")
 
         if material_type == 'vitrified_tiles':
             # Vitrified Tiles: sqm → kg → emission
@@ -884,7 +921,8 @@ class FlooringCalculator:
                     'area_sqm': area_sqm,
                     'density': density,
                     'weight_kg': weight_kg,
-                    'emission_factor': emission_factor
+                    'emission_factor': emission_factor,
+                    **_status(notes)
                 }
             )
 
@@ -910,7 +948,8 @@ class FlooringCalculator:
                 metadata={
                     'material_type': 'granite',
                     'area_sqm': area_sqm,
-                    'emission_factor': emission_factor
+                    'emission_factor': emission_factor,
+                    **_status(notes)
                 }
             )
 
@@ -932,7 +971,7 @@ class FlooringCalculator:
 # ============================================================================
 
 class GenericMaterialCalculator:
-    """Handles carbon calculation for generic materials with simple emission factors."""
+    """Marks materials that have no emission factor, instead of showing them as zero carbon."""
 
     def __init__(self, category: str):
         self.category = category
@@ -945,26 +984,8 @@ class GenericMaterialCalculator:
         coefficients: Dict[str, Any],
         metadata: Optional[Dict[str, Any]] = None
     ) -> CarbonResult:
-        """Calculate carbon emission using simple emission factor."""
-        # For generic materials, use a default emission factor
-        # This can be extended based on material type
-
-        emission_factor = 0.0  # Default
-
-        # Try to find matching coefficient
-        # (This is a placeholder - can be enhanced with material matching logic)
-
-        total_carbon = quantity * emission_factor
-
-        return CarbonResult(
-            category=self.category,
-            material=material,
-            quantity=quantity,
-            unit=unit,
-            total_carbon_kg=total_carbon,
-            breakdown={material: total_carbon},
-            metadata={'emission_factor': emission_factor}
-        )
+        """There are no emission factors for these categories yet, so say so."""
+        return _not_counted(self.category, material, quantity, unit, "There is no emission factor for this category yet")
 
 
 # ============================================================================
@@ -1040,15 +1061,7 @@ class CarbonCalculationService:
             return result
         except Exception as e:
             logger.error(f"Error calculating carbon for {category}/{material}: {e}")
-            return CarbonResult(
-                category=category,
-                material=material,
-                quantity=quantity,
-                unit=unit,
-                total_carbon_kg=0.0,
-                breakdown={},
-                metadata={'error': str(e)}
-            )
+            return _not_counted(category, material, quantity, unit, str(e))
 
     def calculate_summary(self, summary_data: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
@@ -1065,7 +1078,7 @@ class CarbonCalculationService:
         for item in summary_data:
             category = item.get('Category', 'OTHERS')
             material = item.get('Material', '')
-            quantity = float(item.get('Quantity', 0))
+            quantity = parse_quantity(item.get('Quantity')) or 0.0
             unit = item.get('Unit', '')
 
             # Calculate carbon
@@ -1082,6 +1095,8 @@ class CarbonCalculationService:
             item_with_carbon['carbon'] = carbon_result.total_carbon_kg
             item_with_carbon['carbon_breakdown'] = carbon_result.breakdown
             item_with_carbon['carbon_metadata'] = carbon_result.metadata
+            item_with_carbon['carbon_status'] = carbon_result.metadata['status']
+            item_with_carbon['carbon_notes'] = carbon_result.metadata['notes']
 
             results.append(item_with_carbon)
 

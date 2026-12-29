@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import axios from 'axios';
+import api from '../api';
 import Modal from './Modal';
 import CoefficientEditor from './CoefficientEditor';
 
@@ -25,14 +25,14 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
         setLoading(true);
 
         // Calculate carbon emissions first (this initializes the grades)
-        const carbonResponse = await axios.post('http://127.0.0.1:5000/api/carbon/calculate', {
+        const carbonResponse = await api.post<any>('/api/carbon/calculate', {
           summary_data: summaryData.summary_data || summaryData.summary || []
         });
 
         setCarbonData(carbonResponse.data.carbon_data || []);
 
         // Fetch coefficients AFTER calculation (now they're initialized)
-        const coeffResponse = await axios.get('http://127.0.0.1:5000/api/carbon/coefficients');
+        const coeffResponse = await api.get<any>('/api/carbon/coefficients');
         console.log('Fetched coefficients:', coeffResponse.data.coefficients);
         setCoefficients(coeffResponse.data.coefficients);
 
@@ -54,14 +54,14 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
   const handleSaveCoefficients = async (newCoeffs: any) => {
     try {
       // Update coefficients on backend
-      await axios.post('http://127.0.0.1:5000/api/carbon/coefficients', {
+      await api.post('/api/carbon/coefficients', {
         coefficients: newCoeffs
       });
 
       setCoefficients(newCoeffs);
 
       // Recalculate carbon with new coefficients
-      const carbonResponse = await axios.post('http://127.0.0.1:5000/api/carbon/calculate', {
+      const carbonResponse = await api.post<any>('/api/carbon/calculate', {
         summary_data: summaryData.summary_data || summaryData.summary || []
       });
 
@@ -100,6 +100,9 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
   const totalCarbon = useMemo(() => {
     return groupedData.reduce((sum, { totalCarbon }) => sum + totalCarbon, 0);
   }, [groupedData]);
+
+  const notCounted = carbonData.filter(item => item.carbon_status === 'not_counted').length;
+  const assumed = carbonData.filter(item => item.carbon_status === 'assumed').length;
 
   const toggleCategory = (category: string) => {
     setOpenCategory(openCategory === category ? null : category);
@@ -149,6 +152,17 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
           </button>
         </div>
       </div>
+
+      {(notCounted > 0 || assumed > 0) && (
+        <div role="status" className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-4 mb-6 text-sm">
+          <p className="font-semibold">This total is incomplete or uses assumptions.</p>
+          <ul className="list-disc ml-5 mt-1">
+            {notCounted > 0 && <li>Materials left out of the total: {notCounted}</li>}
+            {assumed > 0 && <li>Materials worked out with a default value: {assumed}</li>}
+          </ul>
+          <p className="mt-1">Open a category below to see the reason for each one.</p>
+        </div>
+      )}
 
       <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 mb-8">
         <div className="grid md:grid-cols-2 gap-8 items-center">
@@ -282,6 +296,14 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
                           <tr key={index}>
                             <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                               {item.Material}
+                              {item.Specification && (
+                                <span className="text-gray-500 font-normal"> ({item.Specification})</span>
+                              )}
+                              {(item.carbon_notes || []).map((note: string) => (
+                                <p key={note} className="text-xs font-normal text-amber-800 whitespace-normal max-w-md">
+                                  {note}
+                                </p>
+                              ))}
                             </td>
                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">
                               {item.Grade}
@@ -290,9 +312,11 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
                               {(item.summedQuantity || item.Quantity || 0).toFixed(2)} {item.Unit}
                             </td>
                             <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-800 text-center font-semibold">
-                              {((item.carbon || 0) / 1000).toLocaleString(undefined, {
-                                maximumFractionDigits: 2,
-                              })}
+                              {item.carbon_status === 'not_counted'
+                                ? 'Not counted'
+                                : ((item.carbon || 0) / 1000).toLocaleString(undefined, {
+                                    maximumFractionDigits: 2,
+                                  })}
                             </td>
                           </tr>
                         ))}
@@ -314,20 +338,6 @@ const CarbonDashboard: React.FC<CarbonDashboardProps> = ({ summaryData, onReset,
           Analyze Another File
         </button>
       </div>
-
-      {/* Coefficient Editor Modal */}
-      <Modal
-        isOpen={isCoeffModalOpen}
-        onClose={() => setIsCoeffModalOpen(false)}
-        title={`Edit ${editingCategory} Coefficients`}
-      >
-        <CoefficientEditor
-          category={editingCategory || ''}
-          coefficients={coefficients}
-          onSave={handleSaveCoefficients}
-          onCancel={() => setIsCoeffModalOpen(false)}
-        />
-      </Modal>
     </div>
   );
 };

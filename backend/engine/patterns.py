@@ -180,7 +180,7 @@ SPECIALIZED_MATERIALS = {
 }
 
 # -- Regex patterns to extract grade, ratio, or type from a description --
-CONCRETE_GRADE_PATTERNS = [(r"\bm\s*(\d+(?:\.\d+)?)\b", "M{} Concrete")]
+CONCRETE_GRADE_PATTERNS = [(r"\bm[\s-]*(\d+(?:\.\d+)?)\b", "M{} Concrete")]
 STEEL_GRADE_PATTERNS = [(r"\bfe\s*(\d+)\b", "Fe{} Steel")]
 MORTAR_PATTERNS = [(r"cement mortar\s*(\d+\s*:\s*\d+)", "Cement Mortar {}")]
 
@@ -201,11 +201,12 @@ STRUCTURED_MATERIAL_RULES = {
         "grade_format": "{} sqmm",
         "dimension_pattern": r"(\d+)\s*mm\s*dia", # Extracts conduit size like "20 mm dia"
     },
-    "STRUCTURE_CONCRETE": {"material_output": "Concrete", "grade_pattern": r"\bm\s*(\d+(?:\.\d+)?)\b", "grade_format": "M{}"},
+    "STRUCTURE_CONCRETE": {"material_output": "Concrete", "grade_pattern": r"\bm[\s-]*(\d+(?:\.\d+)?)\b", "grade_format": "M{}"},
     "REINFORCEMENT_STEEL": {"material_output": "Reinforcement Steel", "grade_pattern": r"\bfe\s*(\d+)\b", "grade_format": "Fe{}"},
     "STEEL_WORKS": {"material_output": "Structural Steel", "grade_format": "MS Angles, Plates, Sections"},
-    "MASONRY_WALL": {"material_types": ["Brick Masonry", "Block Masonry"], "grade_pattern": r"(\d+\s*:\s*\d+)", "grade_format": "{}"},
-    "PLASTERING_WORK": {"material_types": ["Cement Plaster", "Gypsum Plaster"], "thickness_pattern": r"(\d+)\s*mm"},
+    "MASONRY_WALL": {"material_types": ["Brick Masonry", "Block Masonry"], "grade_pattern": r"(\d+\s*:\s*\d+)", "grade_format": "{}",
+                     "dimension_pattern": r"(\d+)\s*x\s*(\d+)\s*x\s*(\d+)", "thickness_pattern": r"(\d+)\s*mm\b"},
+    "PLASTERING_WORK": {"material_types": ["Cement Plaster", "Gypsum Plaster"], "grade_pattern": r"(\d+\s*:\s*\d+)", "grade_format": "{}", "thickness_pattern": r"(\d+)\s*mm"},
     "FLOORING_TILE": {"material_types": ["Granite", "Vitrified Tiles"], "thickness_pattern": r"(\d+)\s*mm"},
     "PAINTING_FINISHING": {"material_types": ["Paint", "Emulsion", "Polyurethane (PU) Floor Coating"]},
     "JOINERY_DOORS": {"material_types": ["Teak Wood Door Frame", "Fire Rated Steel Door"], "dimension_pattern": r"(\d+)\s*x\s*(\d+)\s*mm"},
@@ -305,6 +306,45 @@ def get_activity_priority_category(description: str) -> tuple:
 
     return None, None, 0.0
 
+# -- Words that name the work itself. The one mentioned FIRST decides the category, --
+#    because BOQ lines state the work before the place: "formwork to concrete slabs"
+#    is formwork. "concrete block" is listed so that it beats plain "concrete".
+WORK_TERMS = [
+    ("DEMOLITION", ["demolition", "demolishing", "dismantling", "breaking", "removal of existing", "removing existing"]),
+    ("EXCAVATION_EARTHWORK", ["excavation", "excavating", "earthwork", "earth work", "backfilling", "back filling", "digging", "excavated earth", "earth filling"]),
+    ("FORMWORK_SHUTTERING", ["formwork", "form work", "shuttering", "centering", "centring"]),
+    ("REINFORCEMENT_STEEL", ["reinforcement", "reinforcing", "tmt", "steel bars", "rebar", "deformed bars", "mild steel bars", "mild steel reinforcement", "fe415", "fe500", "fe550", "fe 415", "fe 500", "fe 550"]),
+    ("STEEL_WORKS", ["structural steel", "steel work", "steelwork", "ms angle", "ms section", "ms plate", "ms grill", "ms railing", "ms handrail", "mild steel", "ismb", "ismc"]),
+    ("MASONRY_WALL", ["masonry", "brick", "block work", "blockwork", "concrete block", "solid block", "aac block", "fly ash block", "flyash block", "porotherm"]),
+    ("PLASTERING_WORK", ["plaster", "plastering", "rendering"]),
+    ("WATERPROOFING_MEMBRANE", ["waterproofing", "water proofing", "damp proof", "waterproof", "anti termite", "anti-termite", "membrane"]),
+    ("PAINTING_FINISHING", ["paint", "painting", "emulsion", "primer", "distemper", "putty", "whitewash", "white wash"]),
+    ("FLOORING_TILE", ["flooring", "tile", "tiles", "vitrified", "granite slab", "granite skirting", "marble", "skirting", "dado"]),
+    ("GLAZING", ["glazing", "glazed door", "glazed window", "aluminium glazed", "curtain wall", "structural glass"]),
+    ("JOINERY_DOORS", ["door", "doors", "window", "windows", "door frame", "steel door", "flush shutter"]),
+    ("MEP_ELECTRICAL", ["wiring", "conduit", "cable", "cables", "electrical", "distribution board", "light fixture", "light fixtures", "earthing", "switchgear"]),
+    ("MEP_PLUMBING", ["plumbing", "pipe", "pipes", "sanitary", "wash basin", "water closet", "ewc", "cistern", "urinal", "sewer"]),
+    ("OTHERS", ["false ceiling", "gypsum board"]),
+    ("STRUCTURE_CONCRETE", ["concrete", "pcc", "p.c.c", "rcc", "r.c.c", "screed", "grade slab"]),
+]
+_WORK_PATTERNS = [
+    (category, re.compile(r"(?<![a-z0-9])(?:" + "|".join(re.escape(t) for t in sorted(terms, key=len, reverse=True)) + r")(?:s|work|works)?(?![a-z0-9])"))
+    for category, terms in WORK_TERMS
+]
+
+
+def classify_by_first_work_term(description: str):
+    """Return the category of the first work term in the text, or None if there is none."""
+    text = description.lower()
+    found = []
+    for category, pattern in _WORK_PATTERNS:
+        match = pattern.search(text)
+        if match:
+            # Earliest wins. If two start together, the longer (more specific) one wins.
+            found.append((match.start(), -len(match.group()), category))
+    return min(found)[2] if found else None
+
+
 def check_specialized_material(description: str) -> tuple:
     """Check for specialized materials and return their predefined category and name."""
     desc_lower = description.lower()
@@ -318,13 +358,17 @@ def extract_header_specifications(text: str) -> dict:
     text_lower = text.lower()
     specs = {"grade": None, "thickness": None, "ratio": None}
 
-    grade_match = re.search(r"\bm\s*(\d+(?:\.\d+)?)\b", text_lower)
+    grade_match = re.search(r"\bm[\s-]*(\d+(?:\.\d+)?)\b", text_lower)
     if grade_match:
         specs["grade"] = f"M{grade_match.group(1)}"
 
     thickness_match = re.search(r"(\d+)\s*mm\s*thick", text_lower)
     if thickness_match:
         specs["thickness"] = f"{thickness_match.group(1)}mm"
+
+    size_match = re.search(r"(\d+)\s*x\s*(\d+)\s*x\s*(\d+)", text_lower)
+    if size_match:
+        specs["dimensions"] = "x".join(size_match.groups()) + " mm"
 
     ratio_match = re.search(r"(\d+\s*:\s*\d+)", text_lower)
     if ratio_match:

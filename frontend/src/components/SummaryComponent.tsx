@@ -5,6 +5,7 @@ interface SummaryItem {
   Category: string;
   Material: string;
   Grade: string;
+  Specification?: string;
   Unit: string;
   Quantity: number;
 }
@@ -25,27 +26,17 @@ interface SummaryComponentProps {
 const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onReset, onBack }) => {
   // Handle case where summaryData might not have the expected structure
   const summaryItems = summaryData?.summary || summaryData?.summary_data || [];
-  const totalQuantity = summaryData?.total_quantity || 0;
   const summaryGroups = summaryData?.summary_groups || summaryItems.length;
 
   const downloadSummaryExcel = () => {
-    const exportData = summaryItems.map(item => ({
+    const exportData: Record<string, string | number>[] = summaryItems.map(item => ({
       Category: item.Category,
       Material: item.Material,
       Grade: item.Grade,
+      Specification: item.Specification || '',
       Unit: item.Unit,
       Quantity: typeof item.Quantity === 'number' ? item.Quantity.toFixed(2) : item.Quantity || 0
     }));
-
-    // Add a totals row
-    const totalsRow = {
-      Category: 'TOTAL',
-      Material: '',
-      Grade: '',
-      Unit: '',
-      Quantity: totalQuantity.toFixed(2)
-    };
-    exportData.push(totalsRow);
 
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
@@ -56,19 +47,6 @@ const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onRese
       wch: Math.max(key.length, ...exportData.map(row => String(row[key] || '').length))
     }));
     ws['!cols'] = colWidths;
-    
-    // Style the total row
-    const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
-    const totalRowIndex = range.e.r;
-    for (let col = range.s.c; col <= range.e.c; col++) {
-      const cellAddress = XLSX.utils.encode_cell({ r: totalRowIndex, c: col });
-      if (ws[cellAddress]) {
-        ws[cellAddress].s = {
-          font: { bold: true },
-          fill: { fgColor: { rgb: "E0E0E0" } }
-        };
-      }
-    }
     
     const fileName = `material_summary_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.xlsx`;
     XLSX.writeFile(wb, fileName);
@@ -84,10 +62,6 @@ const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onRese
             <h3 className="text-lg font-semibold text-teal-800">Material Groups</h3>
             <p className="text-2xl font-bold text-teal-600">{summaryGroups}</p>
           </div>
-          <div className="bg-blue-50 rounded-lg p-4">
-            <h3 className="text-lg font-semibold text-blue-800">Total Quantity</h3>
-            <p className="text-2xl font-bold text-blue-600">{totalQuantity.toFixed(2)}</p>
-          </div>
         </div>
       </div>
 
@@ -99,7 +73,7 @@ const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onRese
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Category</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Material</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Unit</th>
-                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Grade</th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Grade / size</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Quantity</th>
               </tr>
             </thead>
@@ -109,7 +83,7 @@ const SummaryComponent: React.FC<SummaryComponentProps> = ({ summaryData, onRese
                   <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{row.Category}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{row.Material}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{row.Unit}</td>
-                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{row.Grade}</td>
+                  <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{[row.Grade, row.Specification].filter(Boolean).join(', ')}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 text-right font-medium">
                     {typeof row.Quantity === 'number' ? row.Quantity.toFixed(2) : row.Quantity || 0}
                   </td>

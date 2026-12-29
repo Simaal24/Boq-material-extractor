@@ -1,6 +1,6 @@
 # BOQ App Backend Dependencies
 # AI and Machine Learning
-google-generativeai==0.3.2
+google-generativeai>=0.8.3,<0.9
 
 # Core Flask framework
 Flask>=2.3.3,<3.0

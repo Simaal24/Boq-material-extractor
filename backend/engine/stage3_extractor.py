@@ -114,6 +114,10 @@ class Stage3EnhancedContextInheritance:
                 dim_match = re.search(rules["dimension_pattern"], text_lower)
                 if dim_match:
                     dimensions = f"{dim_match.group(1)}x{dim_match.group(2)}x{dim_match.group(3)} mm"
+                else:
+                    thick_match = re.search(rules["thickness_pattern"], text_lower)
+                    if thick_match:
+                        dimensions = f"{thick_match.group(1)} mm"
             elif category == "PLASTERING_WORK" and "thickness_pattern" in rules:
                 import re
                 thick_match = re.search(rules["thickness_pattern"], text_lower)
@@ -292,7 +296,7 @@ class Stage3EnhancedContextInheritance:
         
         # Ensure header specifications are properly formatted
         header_specs = verified_header.header_specifications or {}
-        header_specs_text = ", ".join([f"{k}: {v}" for k, v in header_specs.items()]) if header_specs else "No specific specifications"
+        header_specs_text = ", ".join([f"{k}: {v}" for k, v in header_specs.items() if v]) if any(header_specs.values()) else "No specific specifications"
 
 
         # Use our centralized prompt formatting
@@ -325,10 +329,16 @@ class Stage3EnhancedContextInheritance:
                 # Try to extract from the response
                 response_list = [extraction_data] if isinstance(extraction_data, dict) else []
             
-            for j, item_data in enumerate(response_list):
-                if j < len(batch_items):
+            answers = self._match_answers_to_rows(response_list, batch_items)
+
+            for item_tuple, item_data in zip(batch_items, answers):
+                if item_data is None:
+                    logger.warning(f"⚠️ AI skipped row {item_tuple[0]} - using the heading instead")
+                    extracted_items.extend(self._create_enhanced_inheritance_fallback(
+                        chunk_info, verified_header, [item_tuple], "AI did not return this row"
+                    ))
+                else:
                     # Handle both old (3-item) and new (4-item) tuple formats
-                    item_tuple = batch_items[j]
                     if len(item_tuple) == 4:
                         row_idx, description, unit, quantity = item_tuple
                     else:
@@ -354,11 +364,18 @@ class Stage3EnhancedContextInheritance:
                         ai_grade = ai_grade or fallback_grade
                         ai_dimensions = ai_dimensions or fallback_dimensions
                     
+                    # If neither the AI nor the row gives these, use the heading's
+                    row_category = str(item_data.get('final_category') or verified_header.verified_category).upper()
+                    if context_inherited and row_category == str(verified_header.verified_category).upper():
+                        is_mortar_work = row_category in ("MASONRY_WALL", "PLASTERING_WORK")
+                        ai_grade = ai_grade or header_specs.get('ratio' if is_mortar_work else 'grade')
+                        ai_dimensions = ai_dimensions or header_specs.get('dimensions') or header_specs.get('thickness')
+
                     if not ai_location:
                         ai_location = self.extract_location(description)
                     
                     # Preserve header specifications if context inherited
-                    final_specs = verified_header.header_specifications.copy() if context_inherited else {}
+                    final_specs = header_specs.copy() if context_inherited else {}
 
                     
                     # Standard category and material extraction - just like old version
@@ -366,7 +383,8 @@ class Stage3EnhancedContextInheritance:
                     final_material = item_data.get('final_material', verified_header.verified_material)
 
                     # 🔧 VALIDATE CATEGORY: AI sometimes hallucinates invalid categories
-                    if final_category and final_category.upper() not in VALID_CATEGORIES:
+                    final_category = str(final_category or 'OTHERS').strip().upper()
+                    if final_category not in VALID_CATEGORIES:
                         logger.warning(f"⚠️ AI generated invalid category '{final_category}' at row {row_idx} - forcing to OTHERS")
                         logger.warning(f"   Valid categories: {', '.join(sorted(VALID_CATEGORIES))}")
                         final_category = "OTHERS"
@@ -443,6 +461,36 @@ class Stage3EnhancedContextInheritance:
             logger.error(f"Error processing AI response for batch {batch_num}: {e}")
             return self._create_enhanced_inheritance_fallback(chunk_info, verified_header, batch_items, f"Response processing error: {str(e)}")
 
+    @staticmethod
+    def _match_answers_to_rows(response_list: List, batch_items: List[Tuple]) -> List:
+        """
+        Line up AI answers with the rows we sent, using item_id and then row_index.
+
+        Returns one entry per row, with None where the AI gave no usable answer.
+        Position is only trusted when no answer has an id and the counts agree.
+        """
+        def as_int(value):
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
+        response_list = [a for a in response_list if isinstance(a, dict)]
+        by_item_id, by_row = {}, {}
+        for answer in response_list:
+            item_id, row = as_int(answer.get('item_id')), as_int(answer.get('row_index'))
+            if item_id is not None:
+                by_item_id.setdefault(item_id, answer)
+            elif row is not None:
+                by_row.setdefault(row, answer)
+
+        if not by_item_id and not by_row:
+            if len(response_list) == len(batch_items):
+                return response_list
+            return [None] * len(batch_items)
+
+        return [by_item_id.get(i) or by_row.get(as_int(item[0])) for i, item in enumerate(batch_items, 1)]
+
     def _create_enhanced_inheritance_fallback(self, chunk_info: Dict, verified_header: VerifiedHeader, batch_items: List[Tuple], error_reason: str) -> List[ExtractedLineItem]:
         """🔧 FIXED: Strict inheritance fallback - ALWAYS inherit header context"""
         logger.info(f"🔧 STRICT INHERITANCE FALLBACK: All {len(batch_items)} items will inherit header context")
@@ -468,6 +516,15 @@ class Stage3EnhancedContextInheritance:
                 thickness = header_specs.get('thickness', '')
                 ratio = header_specs.get('ratio', '')
                 
+                # A grade, ratio or thickness written on the row itself beats the heading
+                if category in ("MASONRY_WALL", "PLASTERING_WORK"):
+                    grade = ratio
+                    thickness = header_specs.get('dimensions') or thickness
+                if category in ("STRUCTURE_CONCRETE", "MASONRY_WALL", "PLASTERING_WORK", "FLOORING_TILE"):
+                    _, row_grade, row_dimensions = self.extract_structured_material(description, category)
+                    grade = row_grade or grade or verified_header.material_grade or ''
+                    thickness = row_dimensions or thickness
+
                 # Only extract location - everything else inherited
                 location = self.extract_location(description)
                 

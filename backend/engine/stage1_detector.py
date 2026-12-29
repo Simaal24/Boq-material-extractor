@@ -30,7 +30,7 @@ from .patterns import (
     SPECIFIC_MATERIALS,
     get_activity_priority_category,
     is_complex_header,
-    is_incidental_material_mention,
+    classify_by_first_work_term,
     extract_header_specifications
 )
 
@@ -189,59 +189,17 @@ class Stage1EnhancedHeaderDetector:
         return is_header
 
     def infer_category_from_header(self, text: str) -> str:
-        """🔧 UPDATED: Activity priority over material keywords"""
+        """Decide the category of a header from the work it describes"""
         analysis = self.analyze_boq_structure(text)
         text_lower = text.lower()
         
-        # NEW: Priority 2: Activity-based classification
-        activity_category, _, confidence = get_activity_priority_category(text)
-        if activity_category and confidence >= 85.0:
-            logger.info(f"🎯 ACTIVITY PRIORITY: {activity_category} (confidence: {confidence})")
-            return activity_category
-        
-        # PRIORITY 3: Work type over material type 
-        work_type_patterns = [
-            (["concrete", "laying concrete", "placing concrete", "rcc", "pcc", "screed concrete"], "STRUCTURE_CONCRETE"),
-            (["excavation", "excavating", "digging", "earth work", "soil removal"], "EXCAVATION_EARTHWORK"),
-            (["fabricating", "cutting steel", "bending steel", "tmt bars", "steel bars", "reinforcement"], "REINFORCEMENT_STEEL"),
-            (["masonry", "brick work", "block work", "wall construction"], "MASONRY_WALL"),
-            (["plastering", "rendering", "cement plaster"], "PLASTERING_WORK"),
-            (["paint", "painting", "emulsion", "primer"], "PAINTING_FINISHING"),
-            (["false ceiling", "ceiling system", "gypsum board"], "OTHERS"),
-            (["formwork", "shuttering", "centering"], "FORMWORK_SHUTTERING")
-        ]
-        
-        for keywords, category in work_type_patterns:
-            if any(keyword in text_lower for keyword in keywords):
-                logger.info(f"🎯 Work type priority: {category} for keywords: {keywords}")
-                return category
-        
-        # PRIORITY 4: Direct keyword matching for specific categories
-        direct_category_matches = [
-            (["surface excavation", "excavation exceeding", "excavation in", "earthwork"], "EXCAVATION_EARTHWORK"),
-            (["concrete laying", "providing and laying concrete", "pcc", "rcc", "concrete slab"], "STRUCTURE_CONCRETE"),
-            (["reinforcement steel", "tmt bars", "steel bars", "deformed bars"], "REINFORCEMENT_STEEL"),
-            (["brick work", "masonry work", "aac block", "solid block"], "MASONRY_WALL"),
-            (["formwork", "shuttering", "centering"], "FORMWORK_SHUTTERING"),
-            (["plaster", "plastering"], "PLASTERING_WORK"),
-            (["flooring", "granite slab", "tiles", "vitrified"], "FLOORING_TILE"),  # Updated: Only granite slab
-            (["waterproofing", "damp proof"], "WATERPROOFING_MEMBRANE"),
-            (["paint", "painting", "emulsion", "primer"], "PAINTING_FINISHING"),
-            (["door", "window", "frame"], "JOINERY_DOORS"),
-            (["steel work", "structural steel"], "STEEL_WORKS"),
-            (["electrical", "wiring", "conduit"], "MEP_ELECTRICAL"),
-            (["plumbing", "pipe", "fitting"], "MEP_PLUMBING")
-        ]
-        
-        for keywords, category in direct_category_matches:
-            if any(keyword in text_lower for keyword in keywords):
-                # NEW: Check if granite is incidental
-                if "granite" in text_lower and is_incidental_material_mention(text, "granite"):
-                    continue  # Skip granite aggregate mentions
-                logger.info(f"🎯 Direct category match: {category} for keywords: {keywords}")
-                return category
-        
-        # PRIORITY 5: Verb-based overrides
+        # The first work term in the text decides the category
+        category = classify_by_first_work_term(text)
+        if category:
+            logger.info(f"🎯 First work term: {category}")
+            return category
+
+        # Fallback: verb-based overrides
         if analysis.get("primary_verb") == "EXCAVATION": 
             return "EXCAVATION_EARTHWORK"
         elif analysis.get("primary_verb") in ["PAINTING_VERB", "PREPARE_SURFACE"]: 
@@ -249,7 +207,7 @@ class Stage1EnhancedHeaderDetector:
         elif analysis.get("primary_verb") == "DEMOLITION": 
             return "DEMOLITION"
         
-        # PRIORITY 6: Material-based classification (only if not incidental)
+        # Fallback: material-based classification (only if not incidental)
         if analysis.get("material_type") and analysis["material_type"] in MATERIAL_CATEGORY_MAP:
             return MATERIAL_CATEGORY_MAP[analysis["material_type"]]
         

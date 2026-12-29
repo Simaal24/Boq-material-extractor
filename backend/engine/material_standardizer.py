@@ -11,6 +11,8 @@ import logging
 from typing import Dict, Optional, Tuple
 from difflib import SequenceMatcher
 
+from .units import canonical_unit as find_canonical_unit
+
 logger = logging.getLogger(__name__)
 
 
@@ -377,6 +379,11 @@ class MaterialStandardizer:
             logger.debug(f"🔧 Extracted dimension: '{dimension}' → '{normalized_dim}'")
             return normalized_dim
 
+        # A wall is often described only by its thickness, e.g. "200mm thick"
+        thickness = re.search(r'(\d+)\s*mm\b', dimension, re.IGNORECASE)
+        if thickness:
+            return f"{thickness.group(1)} mm"
+
         logger.warning(f"⚠️ Could not extract dimension from '{dimension}'")
         return ""
 
@@ -549,6 +556,14 @@ class MaterialStandardizer:
 
         unit_str = unit.strip()
         unit_lower = unit_str.lower()
+
+        known_unit = find_canonical_unit(unit_str)
+        if known_unit:
+            return known_unit
+
+        # "100 sqm" is a multiple, not a plain unit. Keep it so it gets flagged later.
+        if re.match(r'(per\s+)?\d{2,}\s*[a-z]', unit_lower):
+            return unit_str
 
         # Try to match against each unit pattern
         for canonical_unit, patterns in self.unit_patterns.items():
